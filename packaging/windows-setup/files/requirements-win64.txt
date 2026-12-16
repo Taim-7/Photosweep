@@ -1,0 +1,11 @@
+# Frozen Windows x64 wheels from the PhotoSweep 1.18.13 dependency lock.
+# No ONNX Runtime, DirectML, classifier or model assets are installed by default.
+PySide6-Essentials==6.10.0 --hash=sha256:fc167eb211dd1580e20ba90d299e74898e7a5a1306d832421e879641fc03b6fe
+shiboken6==6.10.0 --hash=sha256:0bc5631c1bf150cbef768a17f5f289aae1cb4db6c6b0c19b2421394e27783717
+numpy==2.3.5 --hash=sha256:86945f2ee6d10cdfd67bcb4069c1662dd711f7e2a4343db5cecec06b87cf31aa
+scipy==1.17.0 --hash=sha256:0937a0b0d8d593a198cededd4c439a0ea216a3f36653901ea1f3e4be949056f8
+Pillow==12.1.1 --hash=sha256:21329ec8c96c6e979cd0dfd29406c40c1d52521a90544463057d2aaa937d66a6
+pillow-heif==1.3.0 --hash=sha256:5f0db0bf49162fb1d73d13340a9576b3a2805bde026a9a40038bcc1a0878d710
+Send2Trash==1.8.3 --hash=sha256:0c31227e0bd08961c7665474a3d1ef7193929fedda4233843689baa056be46c9
+mutagen==1.47.0 --hash=sha256:edd96f50c5907a9539d8e5bba7245f62c9f520aef333d13392a79a4f70aca719
+

@@ -1,0 +1,27 @@
+Optional automatic orientation
+
+Manual view rotation, mirrored comparison and duplicate alignment work
+without AI files. Automatic orientation review is optional and off when its
+assets are absent. This setup never downloads model files automatically.
+
+If you have permission to use a local orientation/OCR set compatible with
+PhotoSweep 1.18.13, put the following files in source\app\models:
+  photo_orientation.onnx
+  text_detector.onnx
+  text_english.onnx
+  text_arabic.onnx
+  text_characters.json
+
+The orientation model in the original project is from DuarteBarbosa (MIT).
+The recognisers, detection model and associated dictionaries are from
+PaddleOCR (Apache-2.0). See source\docs\model-provenance for pinned reference
+URLs and SHA-256 values, and retain the relevant upstream licence/notice
+files. Use only model files whose terms cover your intended use.
+
+A compatible CPU build of ONNX Runtime installed into .photosweep-venv is
+also required. Use the official PyPI onnxruntime package for Python 3.12.
+After adding the complete set and runtime, restart PhotoSweep. The application
+uses the CPU only for this optional workflow at present. An incomplete set or
+unavailable CPU runtime keeps automatic orientation unavailable. This release
+does not enable or redistribute the separate MobileCLIP photo classifier.
+

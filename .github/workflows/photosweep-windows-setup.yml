@@ -1,0 +1,56 @@
+name: PhotoSweep Windows setup QA
+on:
+  push:
+    branches: [windows-setup-qa]
+    paths:
+      - 'packaging/windows-setup/**'
+      - '.github/workflows/photosweep-windows-setup.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-setup:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Build source-only package from the verified release commit
+        shell: pwsh
+        run: |
+          python packaging/windows-setup/build_setup_zip.py --source-root . --source-ref 85b311a2 --output build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zip = 'build/PhotoSweep_1.18.13_Windows_Setup_x64.zip'
+          $hash = (Get-Content -LiteralPath "$zip.sha256").Split(' ')[0].ToLowerInvariant()
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) {
+            throw 'Setup ZIP checksum does not match the build'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath 'build/windows test'
+      - name: Install pinned official wheels through SETUP.cmd
+        shell: cmd
+        run: |
+          call "build\windows test\PhotoSweep-1.18.13-Windows-Setup\SETUP.cmd" --quiet
+          if errorlevel 1 exit /b %ERRORLEVEL%
+      - name: Launch PhotoSweep, compare test photos and run quarantine undo
+        shell: cmd
+        run: |
+          call "build\windows test\PhotoSweep-1.18.13-Windows-Setup\START.cmd" --smoke-test
+          if errorlevel 1 exit /b %ERRORLEVEL%
+      - uses: actions/upload-artifact@v6
+        with:
+          name: PhotoSweep-1.18.13-Windows-verified-setup
+          path: |
+            build/PhotoSweep_1.18.13_Windows_Setup_x64.zip
+            build/PhotoSweep_1.18.13_Windows_Setup_x64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 10
+

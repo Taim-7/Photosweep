@@ -1,0 +1,31 @@
+PhotoSweep 1.18.13 - Windows Setup (x64)
+
+1. Extract the entire ZIP to a new folder you can edit. Do not open the CMD
+   files from inside File Explorer's ZIP preview.
+2. Install 64-bit Python 3.12 from https://www.python.org/downloads/windows/
+   if it is not already installed.
+3. Double-click SETUP.cmd. It downloads and verifies the required Python
+   packages from PyPI and installs them inside this folder only. Internet
+   access is required for this step. No administrator access is expected.
+4. Double-click START.cmd. Normal duplicate scanning runs offline.
+
+This edition runs exact and visual duplicate matching, side-by-side review,
+manual orientation, quarantine and undo. The AI photo-type classifier and
+automatic orientation models are not included. Compare rotations and mirrors
+is still available. See Optional orientation.txt if you have licensed local
+orientation and OCR files.
+
+This edition uses a separate catalogue in %LOCALAPPDATA%\PhotoSweep-GitHub.
+It does not overwrite the files, preferences or quarantine history of an
+older PhotoSweep installation. Before using Quarantine with your own photos,
+try it on a few disposable copies.
+
+If Windows asks about an unsigned script, verify that you downloaded it from
+your repository and compare the ZIP SHA-256 shown on the release before
+deciding whether to run it. Do not turn off Windows security.
+For startup details run Troubleshoot.cmd.
+
+The complete corresponding PhotoSweep application source and component
+notices are included in source/. The extracted folder is not a portable
+Python runtime. The ZIP contains no models, wheels, DLLs or user data.
+
