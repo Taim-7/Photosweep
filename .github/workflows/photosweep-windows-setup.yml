@@ -45,12 +45,18 @@ jobs:
           if (!(Test-Path -LiteralPath $python)) { throw 'setup-python did not expose python.exe' }
           & $python -I $setup --check-python
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Install pinned official wheels through SETUP.cmd
+      - name: Install pinned official wheels through an absolute path with spaces
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path -LiteralPath 'build/windows test/PhotoSweep-1.18.13-Windows-Setup/SETUP.cmd').Path
+          & $setup --quiet
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Reopen SETUP.cmd through a relative path without reinstalling
         shell: cmd
         run: |
           call "build\windows test\PhotoSweep-1.18.13-Windows-Setup\SETUP.cmd" --quiet
           if errorlevel 1 exit /b %ERRORLEVEL%
-      - name: Launch PhotoSweep, compare test photos and run quarantine undo
+      - name: Launch PhotoSweep through a relative path, compare test photos and run quarantine undo
         shell: cmd
         run: |
           call "build\windows test\PhotoSweep-1.18.13-Windows-Setup\START.cmd" --smoke-test
