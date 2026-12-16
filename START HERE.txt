@@ -1,0 +1,74 @@
+PhotoSweep 1.18.13
+Portable Windows x64
+
+Open
+1. Close any other PhotoSweep window.
+2. Extract the full ZIP into a new folder. Open PhotoSweep and double-click
+   START.cmd. Keep the app subfolder beside the launcher.
+3. Run a fresh scan to update the duplicate suggestions. Existing PhotoSweep
+   settings, labels and quarantine history stay in the existing app data.
+
+If you want to test without using the existing catalogue, open Command Prompt
+in the extracted PhotoSweep folder and run these two lines in that window:
+    set "PHOTOSWEEP_DATA=%LOCALAPPDATA%\PhotoSweep-1.18.13-trial"
+    START.cmd
+This trial profile does not read or overwrite the existing PhotoSweep catalogue.
+Use a folder of disposable photo copies for the first scan. Review the kept
+files before using Quarantine. Nothing moves during a scan.
+
+New in 1.18.13
+- In larger visual scans, PhotoSweep can skip a full same-picture check when
+  a quick calculation proves that the pair cannot reach your similarity
+  setting in any allowed alignment. Plausible matches use the same full
+  score. Possible crops still get the existing crop check.
+- If a move or restore is interrupted by a file changing, PhotoSweep keeps a
+  possible recovery copy rather than assuming that a file now at the old
+  path is the same one. Quarantine and restore never intentionally overwrite
+  an occupied destination. Look in Activity if a copy needs manual review.
+- A matching iPhone export name can still suggest the likely source, but it
+  takes corroboration to mark the other photo by suggestion. Different
+  capture details stay for review.
+- An unchanged repeat can reuse comparison results even with ignored pairs.
+  Adding or removing an ignore rule invalidates that result cache.
+
+Changes retained from 1.18.12
+- A clean first scan saves comparison results. An unchanged repeat can reuse
+  the matching results after checking the files, folders and options. Turn off
+  "Reuse matches when pictures are unchanged" in More options to force a fresh
+  matching pass. The first scan after an update will still compare the photos.
+- The matching code tries likely rotations first using smaller previews. Full
+  image comparison and the chosen percentage still decide which copies match.
+- A close greyscale / colour pair can reach the full matching check even when
+  the first fingerprint misses it. These groups require review of non-exact
+  copies; PhotoSweep does not infer the original from the amount of colour.
+
+Changes also retained from 1.18.11
+- Exact copies only now replaces older marks, including hidden ones. The action
+  confirms the count and verifies a byte-identical file will stay.
+- Greyscale and colour alone no longer decide which file is the original.
+  A likely clipped saturation filter is a clue, not proof. Camera and edit
+  metadata can help, and unclear originals stay out of bulk suggestions.
+- Documents need readable text arranged like a page. Photos with captions or
+  scattered text boxes no longer pass that rule just because text is detected.
+- You can go back to automatic sorting. The large viewer follows the current
+  gallery filter after a category change and tells you when marks are hidden.
+- Large matching can recover smooth near-identical images the first hash misses.
+  Strict-size/type scans skip incompatible signatures; dense searches can still
+  be slow. Initial gallery indexing is prepared off the main UI thread.
+- The scan distinguishes a busy step from a worker that stopped responding.
+  Activity records timings. The last two scan logs are kept when possible.
+- Orientation results distinguish unclear views from already aligned ones.
+  Compare large can temporarily mirror a matched copy. Corrections are reviewed
+  first; additional PNG copies never replace originals.
+
+Diagnostics
+If scanning hangs or the window closes, check Activity > Open app data folder
+for scan-worker.log, scan-worker.previous.log and app-error.log. The logs can
+contain filenames. A fresh scan rotates the last worker log. If the app will
+not start, extract a fresh copy and use Troubleshoot.cmd.
+
+Verification
+The Python launcher, scan worker, ONNX/OCR and Qt controls were tested on Linux
+offscreen using synthetic fixtures. Windows startup, DirectML, SmartScreen and
+performance on your own collection were not verified here. This package keeps
+the original bundled Windows runtime and AI models, and it is unsigned.

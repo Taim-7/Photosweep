@@ -1,0 +1,15 @@
+{
+  "model": "MobileCLIP-S0",
+  "conversion": "Xenova/mobileclip_s0",
+  "source": "https://huggingface.co/Xenova/mobileclip_s0",
+  "vision_source": "https://huggingface.co/Xenova/mobileclip_s0/resolve/main/onnx/vision_model.onnx",
+  "text_source": "https://huggingface.co/Xenova/mobileclip_s0/resolve/main/onnx/text_model.onnx",
+  "sha256": {
+    "vision_model.onnx": "17d3c037b1d488c10c50e09f6009ea5a198caef4e0e8f4ea5617b7cb2d067ac0",
+    "categories.npz": "62970d5cbc73dfa6bf1063c941f8b4f6d52f15485a5f617f5518d78b949fd1e0",
+    "text_model.onnx": "f6e9bd5742bfc515889e901634d8a2ff2a57fab8564e4ad3760e800b1a51b77c",
+    "prompts.json": "6b22c313a80693dc1bac0d510e853aa5b1a395130fb94b58b7203597cf039c03"
+  },
+  "preprocessing": "256 x 256 RGB, aspect-preserving padding, pixel values divided by 255; entire image preserved",
+  "text_preprocessing": "CLIP BPE, length 77, zero padding, unquantised text encoder; L2-normalised prompt vectors"
+}
