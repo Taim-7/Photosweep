@@ -26,7 +26,7 @@ jobs:
       - name: Build source-only package from the verified release commit
         shell: pwsh
         run: |
-          python packaging/windows-setup/build_setup_zip.py --source-root . --source-ref 85b311a2 --output build
+          python packaging/windows-setup/build_setup_zip.py --source-root . --source-ref 85b311a2befa577c722df1ee5c4051184bbc2527 --output build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $zip = 'build/PhotoSweep_1.18.13_Windows_Setup_x64.zip'
           $hash = (Get-Content -LiteralPath "$zip.sha256").Split(' ')[0].ToLowerInvariant()
