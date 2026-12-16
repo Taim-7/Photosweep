@@ -15,11 +15,11 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
           architecture: 'x64'
@@ -34,6 +34,17 @@ jobs:
             throw 'Setup ZIP checksum does not match the build'
           }
           Expand-Archive -LiteralPath $zip -DestinationPath 'build/windows test'
+      - name: Check the extracted installer and selected x64 interpreter
+        shell: pwsh
+        run: |
+          $root = 'build/windows test/PhotoSweep-1.18.13-Windows-Setup'
+          $setup = Join-Path $root 'setup_environment.py'
+          $python = Join-Path $env:pythonLocation 'python.exe'
+          if (!(Test-Path -LiteralPath (Join-Path $root 'requirements-win64.txt'))) { throw 'Wheel lock is missing' }
+          if (!(Test-Path -LiteralPath $setup)) { throw 'Extracted setup script is missing' }
+          if (!(Test-Path -LiteralPath $python)) { throw 'setup-python did not expose python.exe' }
+          & $python -I $setup --check-python
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install pinned official wheels through SETUP.cmd
         shell: cmd
         run: |
@@ -44,7 +55,7 @@ jobs:
         run: |
           call "build\windows test\PhotoSweep-1.18.13-Windows-Setup\START.cmd" --smoke-test
           if errorlevel 1 exit /b %ERRORLEVEL%
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: PhotoSweep-1.18.13-Windows-verified-setup
           path: |

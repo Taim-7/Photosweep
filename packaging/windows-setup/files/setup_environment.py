@@ -1,10 +1,10 @@
 """Install locked Windows dependencies into this package's own environment."""
 import hashlib
 from pathlib import Path
-import platform
 import struct
 import subprocess
 import sys
+import sysconfig
 import venv
 
 HERE = Path(__file__).resolve().parent
@@ -20,7 +20,7 @@ OWNED = b'PhotoSweep Windows Setup 1\n'
 def check_python():
     return (sys.platform == 'win32' and sys.version_info[:2] == (3, 12)
             and struct.calcsize('P') == 8
-            and platform.machine().lower() in {'amd64', 'x86_64'})
+            and sysconfig.get_platform().casefold() == 'win-amd64')
 
 
 def is_link(path):
@@ -76,7 +76,10 @@ def setup():
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--check-python']:
-        sys.exit(0 if check_python() else 2)
+        example = f'{sys.executable} | Python {sys.version.split()[0]} | {sysconfig.get_platform()}'
+        ok = check_python()
+        print(f'Python check: {example}' if ok else f'Unsupported Python: {example}', flush=True)
+        sys.exit(0 if ok else 2)
     try:
         sys.exit(setup())
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
