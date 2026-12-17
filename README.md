@@ -4,6 +4,8 @@ PhotoSweep is a Windows desktop app for comparing photos, finding exact copies,
 and sorting photos locally. This is the editable source for **1.18.13**.
 A scan does not move files. Quarantine is a separate action you confirm.
 
+Built with help from AI.
+
 ## Use the portable app
 
 This source checkout is not the portable Windows package. If you already have
