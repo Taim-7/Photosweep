@@ -1,0 +1,1 @@
+The recipe reads exact hashes at the historical public application snapshot; main retains the application’s full source. No GitHub workflow is required to build the launcher.
