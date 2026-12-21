@@ -1,3 +1,10 @@
+PhotoSweep for Windows
+
+If you used GitHub's Code → Download ZIP, that is the source. Download and open PhotoSweep.exe instead:
+https://github.com/Taim-7/Photosweep/releases/latest/download/PhotoSweep.exe
+
+If you already have the full portable ZIP containing app/runtime/pythonw.exe, follow the portable instructions below.
+
 PhotoSweep 1.18.13
 Portable Windows x64
 
