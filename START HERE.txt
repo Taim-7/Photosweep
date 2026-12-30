@@ -1,11 +1,12 @@
-PhotoSweep for Windows
+PhotoSweep 1.18.24 · Private Windows build
+Open the accompanying PhotoSweep-1.18.24.exe to test this version.
 
 If you used GitHub's Code → Download ZIP, that is the source. Download and open PhotoSweep.exe instead:
 https://github.com/Taim-7/Photosweep/releases/latest/download/PhotoSweep.exe
 
 If you already have the full portable ZIP containing app/runtime/pythonw.exe, follow the portable instructions below.
 
-PhotoSweep 1.18.13
+PhotoSweep 1.18.24
 Portable Windows x64
 
 Open
@@ -17,13 +18,18 @@ Open
 
 If you want to test without using the existing catalogue, open Command Prompt
 in the extracted PhotoSweep folder and run these two lines in that window:
-    set "PHOTOSWEEP_DATA=%LOCALAPPDATA%\PhotoSweep-1.18.13-trial"
+    set "PHOTOSWEEP_DATA=%LOCALAPPDATA%\PhotoSweep-1.18.24-trial"
     START.cmd
 This trial profile does not read or overwrite the existing PhotoSweep catalogue.
 Use a folder of disposable photo copies for the first scan. Review the kept
 files before using Quarantine. Nothing moves during a scan.
 
-New in 1.18.13
+Also included from 1.18.14
+- Compare large: linked zoom and pan, with previous/next duplicate group.
+- Change multiple photo types in one safe selection, with session undo.
+- Check for enlargement of close matches with bounded full-size samples.
+
+Previous improvements
 - In larger visual scans, PhotoSweep can skip a full same-picture check when
   a quick calculation proves that the pair cannot reach your similarity
   setting in any allowed alignment. Plausible matches use the same full
@@ -79,3 +85,11 @@ The Python launcher, scan worker, ONNX/OCR and Qt controls were tested on Linux
 offscreen using synthetic fixtures. Windows startup, DirectML, SmartScreen and
 performance on your own collection were not verified here. This package keeps
 the original bundled Windows runtime and AI models, and it is unsigned.
+
+Compare more photos: Scan your usual collection once, then choose Compare a new folder.
+PhotoSweep compares against folders from previous scans. Exact and similar results are separate.
+Only files in the incoming folder can be removed during this comparison. Add it to the
+library only when you choose. Activity > Copy diagnostics shares counts and settings,
+not filenames, folders, image text or photos.
+
+Optional offline text recognition: choose Sort by photo type, then Read text for better sorting. Defaults off; normal matching and quick sorting do not run OCR. The bundled models and runtime wheels require no additional download.

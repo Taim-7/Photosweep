@@ -30,7 +30,7 @@ def prepare_view(result, sort_order, check=None):
         if check and i % 1024 == 0:
             check()
         by_path[record.path] = record
-        if not record.is_folder:
+        if not record.is_folder and not (result.settings.intake and record.is_ref):
             gallery.append(record)
             counts[record.kind] += 1
     gallery.sort(key=photo_key(sort_order))

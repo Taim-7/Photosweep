@@ -1,0 +1,8 @@
+PaddleOCR PP-OCRv5 mobile models by the PaddlePaddle Authors (official Apache-2.0 model exports).
+Unmodified detector, Arabic recogniser and English recogniser are pinned by their upstream repository revisions and SHA256 in text-provenance.json.
+The character table is derived from the upstream model YAML configurations under the same Apache-2.0 terms.
+Source and model cards: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx
+https://huggingface.co/PaddlePaddle/arabic_PP-OCRv5_mobile_rec_onnx
+https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx
+The PhotoSweep-specific local text-scoring code remains part of PhotoSweep under its own licence.
+No vision or orientation model is included in this bundle.

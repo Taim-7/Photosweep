@@ -13,7 +13,7 @@ from .domain import Control, Record, Settings, DuplicateGroup, prioritise
 from .ignored import IgnoreRules
 from .imaging import read_cached_editing_metadata
 from .metadata import capture_time
-from .quality import edit_clue, named_variant, original_order, visual_preference
+from .quality import ResolutionBudget, resized_preference, edit_clue, named_variant, original_order, visual_preference
 from .similarity import crop_ratios, crop_similarity, record_similarity, resized_crop_similarity, transformed, qualifies
 from .shortlist import PhotoShortlist
 from .direct_bound import reject as reject_direct
@@ -234,8 +234,9 @@ def refresh_group_scores(group: DuplicateGroup, settings: Settings):
     return removed
 
 
-def choose_photo_keeper(group, settings, control):
+def choose_photo_keeper(group, settings, control, resolution_budget=None):
     """Compare edit clues across variants of a close match."""
+    resolution_budget = resolution_budget if resolution_budget is not None else ResolutionBudget()
     initial = group.keeper
     if group.exact:
         return []
@@ -272,6 +273,8 @@ def choose_photo_keeper(group, settings, control):
             if conflicting_capture:
                 capture_conflict = True
                 continue
+            if not cropped and visual is None and settings.careful:
+                visual, visual_reason = resized_preference(first, second, turn, score, resolution_budget, control)
             source = named_variant(first, second)
             same_capture = bool(first_date and second_date and first_date == second_date)
             source_confirmed = source is not None and same_capture
@@ -522,6 +525,7 @@ def picture_groups(records, settings, control, report, warnings, ignored=None):
         if not ignored.active and len(star) > 1:
             stars.append(star)
     results = []
+    resolution_budget = ResolutionBudget()
     member_groups = picture_members(values, matches, ignored, control) if ignored.active else stars
     for i, candidates in enumerate(member_groups):
         control.check()
@@ -570,7 +574,7 @@ def picture_groups(records, settings, control, report, warnings, ignored=None):
                 exact = bool(keeper.digest) and all(r.size == keeper.size and r.digest == keeper.digest for r in chosen)
                 group = DuplicateGroup(chosen, scores, 'Similar photos', exact, crop_review=has_crop,
                                        recovered_colour=any(record in colour_review for record in chosen))
-                removed = choose_photo_keeper(group, settings, control)
+                removed = choose_photo_keeper(group, settings, control, resolution_budget)
                 if removed:
                     remaining = rank(remaining + removed)
                 results.append(group)

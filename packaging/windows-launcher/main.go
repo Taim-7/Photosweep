@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// PhotoSweep Windows launcher. No system installation, model download or privilege elevation.
+// PhotoSweep Windows launcher. No system installation, model download or privilege elevation. Local text assets bundled.
 package main
 
 import (
@@ -189,11 +189,29 @@ func execAt(dir, exe string, args ...string) error {
 	c.Stderr = os.Stderr
 	return c.Run()
 }
+func prepareOCR(st, rt, py, pip, pipWheel string, execute func(string, string, ...string) error) error {
+	// The optional OCR wheels are embedded with their original licences and
+	// installed only to an isolated subdirectory, never from the network.
+	// A missing Microsoft runtime or failed optional install must not stop
+	// normal matching, quick sorting, review or undo.
+	ocr := filepath.Join(rt, "ocr-packages")
+	ocrWheels := filepath.Join(st, "source", "packaging", "windows-launcher", "ocr-wheels")
+	fmt.Println("Preparing optional offline text recognition.")
+	ocrError := execute(st, py, "-I", "-B", "-c", pip, pipWheel, "--isolated", "--disable-pip-version-check", "--no-input", "install", "--no-index", "--no-cache-dir", "--no-compile", "--no-deps", "--only-binary=:all:", "--require-hashes", "--find-links", ocrWheels, "--target", ocr, "-r", filepath.Join(ocrWheels, "requirements.txt"))
+	if ocrError == nil {
+		ocrError = execute(st, py, "-I", "-B", "-c", "import onnxruntime; assert 'CPUExecutionProvider' in onnxruntime.get_available_providers()")
+	}
+	if ocrError != nil {
+		// Only a newly-created optional private staging subfolder is removed.
+		_ = os.RemoveAll(ocr)
+	}
+	return ocrError
+}
 func install(base, id string) (string, error) { return installWith(base, id, get, execAt) }
 func installWith(base, id string, fetch func(string, asset) error, execute func(string, string, ...string) error) (string, error) {
 	var dest string
 	for suffix := 0; suffix < 32; suffix++ {
-		name := "1.18.13-" + id[:12]
+		name := "1.18.24-" + id[:12]
 		if suffix > 0 {
 			name += fmt.Sprintf("-repair%d", suffix)
 		}
@@ -229,7 +247,7 @@ func installWith(base, id string, fetch func(string, asset) error, execute func(
 	if e = os.MkdirAll(cache, 0700); e != nil {
 		return "", e
 	}
-	fmt.Println("Setting up PhotoSweep for this user. First open downloads about 150 MB from Python.org and PyPI. Allow about 1.5 GB of free space. Your existing PhotoSweep and photos stay untouched.")
+	fmt.Println("Setting up PhotoSweep for this user. First open downloads about 150 MB from Python.org and PyPI. Allow about 1.8 GB of free space. Your existing PhotoSweep and photos stay untouched.")
 	for i, t := range a {
 		fmt.Printf("[%d/%d] %s\n", i+1, len(a), t.Name)
 		if e = fetch(cache, t); e != nil {
@@ -256,7 +274,7 @@ func installWith(base, id string, fetch func(string, asset) error, execute func(
 	if !hasFile(filepath.Join(rt, "python312._pth")) {
 		return "", errors.New("runtime didn't contain its expected isolation file")
 	}
-	if e = os.WriteFile(filepath.Join(rt, "python312._pth"), []byte("python312.zip\r\n.\r\n..\r\nLib/site-packages\r\nimport site\r\n"), 0600); e != nil {
+	if e = os.WriteFile(filepath.Join(rt, "python312._pth"), []byte("python312.zip\r\n.\r\n..\r\nLib/site-packages\r\nocr-packages\r\nimport site\r\n"), 0600); e != nil {
 		return "", e
 	}
 	// Pin both package bytes and the local install operation. pip is never fetched at run time from a configurable index.
@@ -267,6 +285,10 @@ func installWith(base, id string, fetch func(string, asset) error, execute func(
 	}
 	if e = execute(st, py, "-I", "-B", "-c", "import PySide6.QtWidgets,numpy,scipy,PIL,pillow_heif,send2trash,mutagen"); e != nil {
 		return "", fmt.Errorf("Windows component check failed: %w", e)
+	}
+	if prepareOCR(st, rt, py, pip, filepath.Join(cache, a[len(a)-1].Name), execute) != nil {
+		// The base app was already verified and remains usable.
+		fmt.Println("Text recognition was not prepared. Normal PhotoSweep functions are available.")
 	}
 	if e = os.WriteFile(filepath.Join(st, "READY"), []byte(id), 0600); e != nil {
 		return "", e

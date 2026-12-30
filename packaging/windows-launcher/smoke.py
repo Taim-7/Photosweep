@@ -37,7 +37,10 @@ def main():
         from photosweep.domain import Control
 
         window = ScanWindow(directory=profile, models=models, restore_async=False)
-        assert window.mode.findData('organise') == -1
+        assert window.mode.findData('organise') >= 0
+        window.mode.setCurrentIndex(window.mode.findData('organise'))
+        assert window.settings().basic_types and not window.settings().classify
+        window.mode.setCurrentIndex(window.mode.findData('picture'))
         assert not window.classify.isEnabled() and not window.settings().classify
         assert not window.orientation_button.isEnabled()
         window.add_folder(path=str(photos))
