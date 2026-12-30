@@ -33,6 +33,12 @@ class PhotoBrowser(QDialog):
         super().__init__(main)
         self.main, self.group, self.current = main, group, opened
         self.context = 'duplicates' if group else 'photos'
+        self._group_position = 0
+        self._group_source = None
+        self._group_cache = []
+        self._linking = False
+        self._same_frame = False
+        self._expected_orientation = None
         self.records = list(group.members if group else main.photo_model.records)
         self.records = [r for r in self.records if r.suffix in IMAGE_EXTS]
         self.position = self.records.index(opened)
@@ -69,6 +75,16 @@ class PhotoBrowser(QDialog):
         header.addWidget(self.screen_button)
         header.addWidget(button('Close', self.accept))
         box.addLayout(header)
+        if self.group:
+            groups = QHBoxLayout()
+            self.previous_group = button('‹ Previous group', lambda: self.move_group(-1))
+            self.next_group = button('Next group ›', lambda: self.move_group(1))
+            self.group_counter = label('', 'viewerDetail')
+            groups.addWidget(self.previous_group)
+            groups.addWidget(self.group_counter, 1)
+            groups.addWidget(self.next_group)
+            box.addLayout(groups)
+            self._group_position = self.review_groups().index(self.group) if self.group in self.review_groups() else 0
 
         stage = QSplitter()
         stage.setChildrenCollapsible(False)
@@ -109,16 +125,23 @@ class PhotoBrowser(QDialog):
         self.zoom_label = label('', 'viewerDetail')
         footer.addWidget(self.zoom_label, 1)
         if self.group:
+            compare_tools = QHBoxLayout()
+            compare_tools.addStretch(1)
             self.compare_button = button('Side by side', self.toggle_compare)
             self.compare_button.setCheckable(True)
             self.compare_button.setChecked(True)
-            footer.addWidget(self.compare_button)
+            compare_tools.addWidget(self.compare_button)
+            self.link_button = button('Link views', self.toggle_link)
+            self.link_button.setCheckable(True)
+            self.link_button.setChecked(True)
+            self.link_button.setToolTip('Zoom and pan matching full-size images together')
+            compare_tools.addWidget(self.link_button)
             self.mirror_match = button('Mirror match', lambda _: self.show_record())
             self.mirror_match.setCheckable(True)
             self.mirror_match.setToolTip('Temporarily mirror this preview to match the kept file. This is not a saved edit.')
-            footer.addWidget(self.mirror_match)
+            compare_tools.addWidget(self.mirror_match)
             self.keep_button = button('Keep this file', self.keep)
-            footer.addWidget(self.keep_button)
+            compare_tools.addWidget(self.keep_button)
         else:
             self.marked_only = button('Marked only', self.toggle_marked_only)
             self.marked_only.setCheckable(True)
@@ -126,8 +149,8 @@ class PhotoBrowser(QDialog):
         tools = button('Tools')
         menu = QMenu(tools)
         for text, callback in (
-            ('Rotate left', lambda: self.view.rotate(-1)), ('Rotate right', lambda: self.view.rotate(1)),
-            ('Mirror', self.view.mirror), ('Save app view', self.save_orientation),
+            ('Rotate left', lambda: self.manual_transform(-1)), ('Rotate right', lambda: self.manual_transform(1)),
+            ('Mirror', lambda: self.manual_transform(None)), ('Save app view', self.save_orientation),
             ('Reset saved view', self.reset_orientation), ('Change photo type…', self.save_category),
         ):
             menu.addAction(text, callback)
@@ -139,6 +162,8 @@ class PhotoBrowser(QDialog):
         self.stop_button.hide()
         footer.addWidget(self.stop_button)
         box.addLayout(footer)
+        if self.group:
+            box.addLayout(compare_tools)
 
         for sequence, callback in (
             ('Left', lambda: self.move(-1)), ('Right', lambda: self.move(1)),
@@ -150,6 +175,15 @@ class PhotoBrowser(QDialog):
             shortcut.setAutoRepeat(sequence in ('Left', 'Right'))
             shortcut.activated.connect(callback)
         self.view.changed.connect(self.zoom_status)
+        if self.reference:
+            self.view.interacted.connect(lambda: self.sync_view(self.view))
+            self.reference.interacted.connect(lambda: self.sync_view(self.reference))
+            self.reference.changed.connect(self.update_link)
+            self.view.changed.connect(self.update_link)
+            for sequence, delta in (('Ctrl+Left', -1), ('Ctrl+Right', 1)):
+                shortcut = QShortcut(QKeySequence(sequence), self)
+                shortcut.setAutoRepeat(False)
+                shortcut.activated.connect(lambda d=delta: self.move_group(d))
         main.resultsChanged.connect(self.refresh)
         self.finished.connect(self.cleanup)
         self.show_record()
@@ -159,8 +193,16 @@ class PhotoBrowser(QDialog):
         return [self.view] if self.reference is None else [self.reference, self.view]
 
     def refresh(self):
-        if not self.main.result or self.group and self.group not in self.main.result.groups:
+        if not self.main.result:
             self.close()
+            return
+        self._group_source = None
+        if self.context == 'duplicates' and self.group not in self.review_groups():
+            available = self.review_groups()
+            if available:
+                self.open_group(available[min(self._group_position, len(available)-1)])
+            else:
+                self.close()
             return
         active = self.main._records_by_path
         records = self.group.members if self.group else self.main.photo_model.records
@@ -180,6 +222,8 @@ class PhotoBrowser(QDialog):
     def show_record(self):
         from .ui import PIXMAPS
         self.current = self.records[self.position]
+        self._same_frame = False
+        self._expected_orientation = None
         orientation, turns = self.current.view_orientation, self.current.view_rotation
         if self.group:
             alignment = self.main.copy_alignment(self.current, self.group)
@@ -195,6 +239,13 @@ class PhotoBrowser(QDialog):
             self.reference_name.setText(('Choose original · ' if self.group.keeper_review else 'Kept file · ')+keeper.name)
             self.reference_name.setToolTip(keeper.path)
             self.reference.set_path(keeper.path, keeper.view_orientation, keeper.view_rotation, PIXMAPS.get(keeper.thumb))
+            from .matching import picture_score
+            if self.current is keeper or self.group.exact:
+                self._expected_orientation = effective(keeper)
+            elif self.group.method == 'Similar photos':
+                score, alignment, crop = picture_score(self.current, keeper, self.main.result.settings)
+                if not crop and score is not None:
+                    self._expected_orientation = compose(effective(keeper), alignment)
         self.title.setText(self.current.name)
         self.title.setToolTip(self.current.path)
         prefix = ('Choose original · ' if self.group.keeper_review else 'Kept file · ') if self.group and self.current is self.group.keeper else ''
@@ -205,6 +256,74 @@ class PhotoBrowser(QDialog):
         self.next_button.setEnabled(self.position+1 < len(self.records))
         self.controls()
         self.zoom_status()
+        if self.group:
+            self.update_group_controls()
+            self.update_link()
+
+    def review_groups(self):
+        source = self.main.group_model.groups
+        if source is not self._group_source:
+            self._group_source = source
+            self._group_cache = [g for g in source if g.keeper.suffix in IMAGE_EXTS
+                                 and sum(r.suffix in IMAGE_EXTS for r in g.members) >= 2]
+        return self._group_cache
+
+    def update_group_controls(self):
+        groups = self.review_groups()
+        if self.group in groups:
+            self._group_position = groups.index(self.group)
+            self.group_counter.setText(f'Group {self._group_position+1:,} / {len(groups):,}')
+            self.previous_group.setEnabled(self._group_position > 0 and not self.main.busy())
+            self.next_group.setEnabled(self._group_position+1 < len(groups) and not self.main.busy())
+        else:
+            self.previous_group.setEnabled(False)
+            self.next_group.setEnabled(False)
+
+    def move_group(self, delta):
+        if self.main.busy():
+            return
+        groups = self.review_groups()
+        if self.group in groups:
+            position = groups.index(self.group)+delta
+            if 0 <= position < len(groups):
+                self.open_group(groups[position])
+
+    def open_group(self, group):
+        self.group = group
+        self.records = [r for r in group.members if r.suffix in IMAGE_EXTS]
+        self.position = next((i for i, r in enumerate(self.records) if r is not group.keeper), 0)
+        row = self.main.group_model.groups.index(group)
+        index = self.main.group_model.index(row, 0)
+        self.main.group_list.selectionModel().setCurrentIndex(index, QItemSelectionModel.SelectionFlag.NoUpdate)
+        self.main.group_list.scrollTo(index)
+        if self.main.group is not group:
+            self.main.select_group(index)
+        self.show_record()
+
+    def update_link(self):
+        if not self.reference:
+            return
+        displayed = compose(ROTATIONS[self.view.turns % 4], self.view.orientation)
+        self._same_frame = self._expected_orientation is not None and displayed == self._expected_orientation
+        ready = (self.compare_button.isChecked() and self._same_frame
+                 and self.view.linked_state() is not None and self.reference.linked_state() is not None)
+        self.link_button.setEnabled(ready)
+        self.link_button.setToolTip('Zoom and pan matching full-size images together' if ready else
+                                    'Linking requires both full-size images and matching, uncropped framing')
+
+    def toggle_link(self, checked):
+        if checked:
+            self.sync_view(self.view)
+
+    def sync_view(self, source):
+        if self._linking or not self.link_button.isEnabled() or not self.link_button.isChecked():
+            return
+        other = self.reference if source is self.view else self.view
+        self._linking = True
+        try:
+            other.set_linked_state(source.linked_state())
+        finally:
+            self._linking = False
 
     def controls(self):
         busy = self.main.busy()
@@ -231,7 +350,19 @@ class PhotoBrowser(QDialog):
         else:
             self.zoom_label.setText('Loading original…' if self.view.request or self.view.item_is_preview else '')
 
+    def manual_transform(self, rotation):
+        self.view.mirror() if rotation is None else self.view.rotate(rotation)
+        self.update_link()
+
     def zoom(self, steps):
+        if self.reference and self.link_button.isEnabled() and self.link_button.isChecked():
+            if steps:
+                self.view.zoom_steps(steps)
+                self.sync_view(self.view)
+            else:
+                self.view.fit()
+                self.reference.fit()
+            return
         for view in self.views():
             if view.isVisible():
                 view.zoom_steps(steps) if steps else view.fit()

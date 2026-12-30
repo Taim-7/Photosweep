@@ -1,6 +1,6 @@
 # PhotoSweep Windows setup
 
-These instructions apply to the editable PhotoSweep 1.18.13 source. The verified portable ZIP can be run separately with its own `PhotoSweep/START.cmd`.
+These instructions apply to the editable PhotoSweep 1.18.15 source. The verified portable ZIP can be run separately with its own `PhotoSweep/START.cmd`.
 
 ## Run the source
 

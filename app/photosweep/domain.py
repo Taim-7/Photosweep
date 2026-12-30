@@ -3,11 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 import os
+import re
 import threading
 
 APP_NAME = 'PhotoSweep'
 IMAGE_VERSION = 'orientation-2'
-KEEPER_VERSION = 'compare-variants-8'
+LOCAL_TEXT_FILES = ('text_detector.onnx', 'text_arabic.onnx', 'text_english.onnx', 'text_characters.json')
+KEEPER_VERSION = 'compare-variants-9'
 IMAGE_EXTS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.apng', '.webp', '.bmp', '.gif', '.tif', '.tiff', '.heic', '.heif', '.avif', '.ico'}
 AUDIO_EXTS = {'.mp3', '.flac', '.ogg', '.m4a', '.aac', '.wav', '.wma', '.aiff', '.ape', '.opus'}
 CATEGORIES = ['Photos', 'Screenshots', 'Documents', 'Receipts', 'Chats', 'Memes & graphics', 'Needs review', 'Other files', 'Unreadable']
@@ -46,6 +48,18 @@ def within(path: str | Path, parent: str | Path) -> bool:
         return False
 
 
+# Names PhotoSweep actually creates. Match the generated suffix, not ordinary
+# photos/folders that just happen to start with "PhotoSweep_pending_".
+_RECOVERY_DIRECTORY = re.compile(
+    r'(?:PhotoSweep_Quarantine_\d{8}_\d{6}_[a-f0-9]{8}|PhotoSweep_pending_[a-f0-9]{32}|'
+    r'\.PhotoSweep_(?:restore|partial)_(?:[a-z0-9_]{8}|[a-f0-9]{32}))', re.I)
+
+def recovery_name(name):
+    return bool(_RECOVERY_DIRECTORY.fullmatch(name))
+
+def in_recovery(path):
+    return any(recovery_name(part) for part in Path(path).parts)
+
 def has_link_component(path: Path) -> bool:
     for part in [path, *path.parents]:
         if part.is_symlink() or (hasattr(part, 'is_junction') and part.is_junction()):
@@ -61,6 +75,9 @@ class Source:
 
 @dataclass
 class Settings:
+    intake: bool = False
+    basic_types: bool = False
+    text_types: bool = False
     mode: str = 'picture'
     threshold: int = 95
     scaled: bool = True
@@ -140,6 +157,12 @@ class Record:
     scores: dict = field(default_factory=dict)
     visual_scores: dict = field(default_factory=dict)
     category_evidence: dict = field(default_factory=dict)
+    label_preview_hash: str = ''
+    label_pixel_hash: str = ''
+    pixel_fallback_category: str = ''
+    pixel_fallback_reason: str = ''
+    text_sort_stamp: str = ''
+    text_sort_category: str = ''
     override: str = ''
     sample: str = ''
     digest: str = ''
@@ -304,6 +327,7 @@ class ScanResult:
     restore_issues: list[str] = field(default_factory=list)
     keeper_version: str = KEEPER_VERSION
     match_signature: str = ''
+    diagnostics: dict = field(default_factory=dict)
 
 
 class Cancelled(Exception):

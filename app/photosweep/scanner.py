@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import fnmatch
 from dataclasses import asdict
@@ -9,8 +10,9 @@ from pathlib import Path
 import time
 
 from .cache import Cache
+from .intake import cross_groups, ensure_separate, narrow_exact
 from .classifier import Classifier, IMAGE_READ_ERRORS, version_for
-from .domain import Source, Settings, Record, ScanResult, Control, Cancelled, IMAGE_EXTS, AUDIO_EXTS, MODES, image_version, within, norm, has_link_component
+from .domain import Source, Settings, Record, ScanResult, Control, Cancelled, IMAGE_EXTS, AUDIO_EXTS, MODES, image_version, within, norm, has_link_component, in_recovery, recovery_name
 from .imaging import analyse
 from .matching import exact_groups, picture_groups, word_groups, exif_groups
 from .similarity import HEADER, clear_comparisons
@@ -48,9 +50,13 @@ class Scanner:
         self.last_update = 0
         self.last_stage = ''
         self.previous = previous or {}
+        self.counts=Counter(); self.times=Counter(); self.stage_at=time.monotonic()
 
     def progress(self, phase, current=0, total=0, name=''):
         now = time.monotonic()
+        if phase != self.last_stage:
+            if self.last_stage: self.times[self.last_stage.split(' · ')[0]] += now-self.stage_at
+            self.stage_at=now
         if phase != self.last_stage or now - self.last_update > .08 or (total and current == total):
             self.report(phase, current, total, name)
             self.last_update = now
@@ -60,16 +66,20 @@ class Scanner:
         records = []
         visited, identities = set(), {}
         patterns = [p.strip().casefold() for p in settings.exclusions.splitlines() if p.strip()]
-        protected = [s.path for s in sources if s.protected]
+        protected = {norm(s.path) for s in sources if s.protected}
         images_only = settings.mode in {'picture', 'exif', 'organise'} or (settings.photos_only and settings.mode != 'tags')
         roots = sorted({norm(s.path) for s in sources}, key=len)
         minimal = [p for p in roots if not any(within(p, r) for r in roots if len(r) < len(p))]
         required_roots = set(minimal)
-        stack = list(reversed(minimal))
+        source_roots = set(roots)
+        for r in roots:
+            if in_recovery(r) or within(r, self.directory):
+                raise ValueError('Choose a photo folder, not PhotoSweep’s recovery or catalogue folder. Use Undo to restore quarantined photos.')
+        stack = [(r,r,r in protected) for r in reversed(minimal)]
         skipped_links = 0
         while stack:
             self.control.check()
-            directory = stack.pop()
+            directory, owner, protected_here = stack.pop()
             if norm(directory) in visited:
                 continue
             visited.add(norm(directory))
@@ -81,15 +91,17 @@ class Scanner:
                         self.control.check()
                         if any(fnmatch.fnmatch(entry.name.casefold(), p) or fnmatch.fnmatch(entry.path.casefold(), p) for p in patterns):
                             continue
-                        if entry.name.startswith(('PhotoSweep_Quarantine_', '.PhotoSweep_restore_', 'PhotoSweep_pending_')):
-                            continue
                         try:
                             path = Path(entry.path)
                             if entry.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction()):
                                 skipped_links += 1
                                 continue
+                            if recovery_name(entry.name):
+                                self.counts['skipped_recovery_items']+=1
+                                continue
                             if entry.is_dir(follow_symlinks=False):
-                                stack.append(entry.path)
+                                child = norm(entry.path)
+                                stack.append((entry.path, child if child in source_roots else owner, protected_here or child in protected))
                                 continue
                             if not entry.is_file(follow_symlinks=False):
                                 continue
@@ -106,9 +118,8 @@ class Scanner:
                             # Hardlinks share the same allocation; deleting one does
                             # not reclaim its advertised size. Analyse that data once.
                             identity = (stat.st_dev, stat.st_ino)
-                            root = max((r for r in roots if within(entry.path, r)), key=len)
                             record = Record(str(path.absolute()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
-                                            stat.st_dev, stat.st_ino, root, any(within(entry.path, r) for r in protected),
+                                            stat.st_dev, stat.st_ino, owner, protected_here,
                                             nlink=getattr(stat, 'st_nlink', 0))
                             if stat.st_ino and identity in identities:
                                 previous = identities[identity]
@@ -125,6 +136,7 @@ class Scanner:
                 if norm(directory) in required_roots:
                     raise ValueError(f'Folder could not be read: {directory}: {exc}') from exc
                 self.warnings.append(f'{directory}: {exc}')
+        self.counts['skipped_links']+=skipped_links
         if skipped_links:
             self.warnings.append(f'Skipped {skipped_links} symbolic links or junctions to avoid scanning the same tree twice.')
         return sorted(records, key=lambda r: r.path.casefold())
@@ -133,12 +145,13 @@ class Scanner:
         cached = 0
         pending = []
         need_blocks = settings.mode == 'picture' and settings.threshold < 100
-        need_images = force_images or need_blocks or settings.mode in {'exif', 'organise'} or settings.classify
+        need_images = force_images or need_blocks or settings.mode in {'exif', 'organise'} or settings.classify or settings.basic_types
         for index, record in enumerate(records, 1):
             self.control.check()
             self.progress('Checking saved analysis', index, len(records), record.name)
             hit = (cache.get(record, self.previous.get(record.path), load_visuals=need_blocks)
                    if reload_cache else record.analysed)
+            if reload_cache: self.counts['unchanged_catalogue' if hit else 'changed_catalogue' if record.id else 'new_catalogue']+=1
             if record.suffix not in IMAGE_EXTS:
                 record.category = 'Other files'
                 record.reason = 'File extension'
@@ -178,6 +191,7 @@ class Scanner:
                     record = future.result()
                     cache.put(record)
                     completed += 1
+                    self.counts['library_image_reads' if record.is_ref else 'folder_image_reads']+=1
                     if record.error:
                         self.warnings.append(f'{record.path}: {record.error}')
                     if completed % 64 == 0:
@@ -197,6 +211,8 @@ class Scanner:
     def sort_photos(self, records, settings, cache):
         stamp = version_for(settings.careful)
         todo = [r for r in records if r.suffix in IMAGE_EXTS and not r.error and r.class_version != stamp and not r.override]
+        self.counts['sort_eligible'] += len(todo)
+        self.counts['sort_model_cached'] += sum(not r.override and not r.error and r.class_version==stamp for r in records)
         if not todo:
             return
         classifier = None
@@ -247,6 +263,7 @@ class Scanner:
                     pending = submit(items[offset+batch_size:offset+2*batch_size])
                     batch = list(ready)
                     classifier.predict(batch, ready, self.control)
+                    self.counts['sort_model_prepared']+=len(batch)
                     for record in batch:
                         cache.put(record)
                         if not record.class_version and record.reason.startswith('Image classification failed:'):
@@ -269,6 +286,7 @@ class Scanner:
                     continue
                 cache.put(record)
                 completed += 1
+                self.counts['sort_model_exact_reused']+=1
                 self.progress('Reusing saved photo types', completed, len(todo), record.name)
             else:
                 retry.append(record)
@@ -290,6 +308,18 @@ class Scanner:
         cache = Cache(self.directory)
         picture_exact = settings.mode == 'picture' and settings.threshold == 100
         try:
+            self.counts.clear(); self.times.clear(); self.stage_at=time.monotonic()
+            if settings.intake:
+                new=[x for x in sources if not x.protected]
+                if len(new)!=1 or settings.mode not in {'exact','picture'}: raise ValueError('Choose one incoming photo folder.')
+                ensure_separate(new[0].path,[x.path for x in sources if x.protected])
+                unavailable=[x for x in sources if x.protected and (not Path(x.path).is_dir() or has_link_component(Path(x.path)))]
+                self.counts['archive_folders']=len(sources)-1; self.counts['incoming_folders']=1
+                self.counts['unavailable_library_folders']=len(unavailable)
+                if unavailable:
+                    self.warnings.append(f'{len(unavailable)} library folder(s) were unavailable; these results are partial.')
+                sources=[x for x in sources if x not in unavailable]
+                if not any(x.protected for x in sources): raise ValueError('No saved library folders are connected. Reconnect your library and try again.')
             for source in sources:
                 p = Path(source.path)
                 if not p.is_dir():
@@ -297,6 +327,16 @@ class Scanner:
                 if has_link_component(p):
                     raise ValueError(f'Choose the original folder rather than a shortcut or junction: {source.path}')
             records = self.discover(sources, settings)
+            self.counts['metadata_checks']=len(records)
+            if settings.intake:
+                known=cache.db.execute('SELECT path FROM files')
+                connected={norm(s.path) for s in sources if s.protected}
+                # Missing paths never participate; changed paths are analysed under the new signature.
+                seen={norm(r.path) for r in records}
+                self.counts['missing_since_last_scan']=sum(1 for (p,) in known if norm(p) not in seen and
+                    any(within(p,root) for root in connected) and not os.path.lexists(p))
+            if settings.intake and (settings.mode=='exact' or settings.threshold==100):
+                records=narrow_exact(records,settings,cache,self.control,self.progress,self.counts)
             cached = self.prepare(records, settings, cache)
             prepared = True
             self.control.check()
@@ -304,14 +344,37 @@ class Scanner:
             for record in records:
                 self.control.check()
                 if record.current():
-                    if not record.error or settings.mode not in {'picture', 'exif'} or picture_exact:
+                    if settings.intake or not record.error or settings.mode not in {'picture', 'exif'} or picture_exact:
                         eligible.append(record)
                 else:
                     record.error = 'File changed during this scan; rescan it'
                     record.category = 'Needs review'
                     self.warnings.append(f'{record.path}: {record.error}')
             ignored = cache.ignore_rules()
-            if settings.mode == 'exact':
+            if settings.intake:
+                # The previous comparison is reusable only when the exact same
+                # connected libraries, incoming folder, settings, fingerprints,
+                # keeper decisions and ignore rules are present. Partial or
+                # changed-directory results never inherit old matches.
+                can_reuse = settings.mode == 'picture' and not picture_exact and settings.reuse_matches and not self.warnings
+                session = cache.reusable_match_session() if can_reuse else None
+                reused = None
+                if session is not None:
+                    self.progress('Checking previous duplicate matches',0,0,'Checking for any changes in the photo collection')
+                    match_key = match_signature(eligible,sources,settings,self.control,ignored)
+                    reused = cache.reuse_matches(session,match_key,eligible,settings)
+                if reused is not None:
+                    groups=reused
+                    self.counts['reused_intake_groups']=len(groups)
+                    self.counts['reused_intake_comparison']=1
+                    self.progress('Reusing unchanged duplicate matches',len(groups),len(groups))
+                else:
+                    try: groups=cross_groups(eligible,settings,self.control,self.progress,self.warnings,ignored,self.counts)
+                    finally: clear_comparisons(); bound_features.cache_clear()
+                    if can_reuse and not self.warnings:
+                        self.progress('Saving duplicate comparison state',0,0)
+                        match_key=match_signature(eligible,sources,settings,self.control,ignored)
+            elif settings.mode == 'exact':
                 groups = exact_groups(eligible, settings, self.control, self.progress, self.warnings, ignored)
             elif settings.mode == 'picture':
                 can_reuse = settings.reuse_matches and not picture_exact and not self.warnings
@@ -357,7 +420,15 @@ class Scanner:
             if not settings.classify and (picture_exact or settings.mode not in {'picture', 'exif', 'organise'}):
                 preview_records = list({r.id: r for g in groups for r in g.members if r.suffix in IMAGE_EXTS}.values())
                 self.prepare(preview_records, settings, cache, force_images=True, reload_cache=False)
-            if settings.classify or settings.mode == 'organise':
+            if settings.basic_types and not settings.classify:
+                from .basic_types import suggest_types
+                suggest_types(records,cache,self.control,self.progress,self.counts,image_workers(settings.workers))
+                if settings.text_types and settings.mode=='organise':
+                    from .deep_text import read_unknowns
+                    read_unknowns(records,self.models,self.control,self.progress,self.counts,image_workers(settings.workers))
+                    if self.counts['ocr_unavailable']:
+                        self.warnings.append('Optional text recognition was unavailable. Basic sorting results are retained.')
+            if settings.classify or (settings.mode == 'organise' and not settings.basic_types):
                 try:
                     self.sort_photos(records, settings, cache)
                 except Cancelled:
@@ -381,6 +452,11 @@ class Scanner:
                     records = []
                 groups.sort(key=lambda g: -sum(r.size for r in g.members[1:] if not r.is_ref))
                 result = ScanResult(records, groups, self.warnings, time.monotonic()-start, cached, cancelled, settings, sources)
+                now=time.monotonic()
+                if self.last_stage: self.times[self.last_stage.split(' · ')[0]]+=now-self.stage_at
+                result.diagnostics={'counts':dict(self.counts),'seconds':{k:round(v,3) for k,v in self.times.items()}}
+                if completed and not cancelled and not settings.intake:
+                    cache.remember_roots([s.path for s in sources])
                 if completed and not self.warnings and not cancelled:
                     result.match_signature = match_key
                 if completed or (cancelled and records):

@@ -14,7 +14,7 @@ import time
 import uuid
 
 from .cache import Cache
-from .domain import Record, Source, DuplicateGroup, Control, Cancelled, within, norm, human_size, has_link_component
+from .domain import Record, Source, DuplicateGroup, Control, Cancelled, within, norm, human_size, has_link_component, in_recovery
 from .matching import stable_hash
 
 
@@ -73,6 +73,8 @@ def record_layout(record: Record, control: Control) -> str:
 
 
 def validate(record: Record, sources: list[Source], control: Control | None = None):
+    if in_recovery(record.path):
+        raise ValueError('This item belongs to PhotoSweep recovery. Use Undo to restore it.')
     if record.is_ref or any(s.protected and (within(record.path, s.path) or (record.is_folder and within(s.path, record.path))) for s in sources):
         raise ValueError('This file belongs to a protected folder')
     if not any(within(record.path, s.path) for s in sources):
@@ -95,6 +97,8 @@ def check_groups(records: list[Record], groups: list[DuplicateGroup], control: C
 def check_record_group(record, group, selected, control):
     if not group or record is group.keeper or group.keeper.path in selected:
         raise ValueError(f'Keep one original in every group: {record.name}')
+    if in_recovery(group.keeper.path):
+        raise ValueError('A recovery copy cannot be the kept original. Rescan the original folders.')
     if not group.keeper.current(control) or has_link_component(Path(group.keeper.path)):
         raise ValueError(f'The kept original changed or disappeared: {group.keeper.path}')
     if group.exact and not record.is_folder:
@@ -271,7 +275,7 @@ def retained_twins(groups, selected_paths):
         for member in group.members:
             if member.path in selected_paths:
                 group_for[member.path] = group
-            elif member.digest and not member.is_folder:
+            elif member.digest and not member.is_folder and not in_recovery(member.path):
                 retained.setdefault((id(group), member.size, member.digest), member)
     return group_for, retained
 
@@ -313,6 +317,8 @@ def apply(records: list[Record], sources: list[Source], directory: Path, action:
     if action in {'quarantine', 'copy'}:
         if destination is None or not destination.is_dir():
             raise ValueError('Choose an existing destination folder')
+        if in_recovery(destination) or within(destination, directory):
+            raise ValueError('Choose a destination outside PhotoSweep’s recovery and catalogue folders')
         if has_link_component(destination):
             raise ValueError('Choose a destination that is not a link or junction')
         if any(s.protected and within(destination, s.path) for s in sources):

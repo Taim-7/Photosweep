@@ -1,5 +1,6 @@
 """Conservative clues for suggesting the file to retain."""
 import re
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -188,4 +189,126 @@ def visual_preference(first, second, turn, score):
     detail = _smoothing_evidence(pixels, b.grey, mean, b.mean)
     if detail:
         return (first if detail > 0 else second), 'Fine detail retained in a smoothed area'
+    return None, ''
+
+
+# The 192-pixel matching descriptor deliberately ignores much fine detail.
+# Inspect full-resolution samples only for close, substantially resized
+# variants. Keep this secondary check bounded for large collections.
+class ResolutionBudget:
+    def __init__(self, pixels=500_000_000, pairs=256):
+        self.pixels = pixels
+        self.pairs = pairs
+
+    def reserve(self, pixels):
+        if pixels > self.pixels or self.pairs <= 0:
+            return False
+        self.pixels -= pixels
+        self.pairs -= 1
+        return True
+
+
+def resized_preference(first, second, turn, score, budget, control):
+    """Suggest the smaller source only if larger pixels are reconstructible.
+
+    A close match alone cannot establish provenance. This returns a visual
+    suggestion, never confirmation for removal. Smooth, cropped, altered,
+    very large or insufficiently textured images are deliberately inconclusive.
+    """
+    from PIL import Image, ImageOps
+    from .domain import Cancelled
+
+    a_size = first.dimensions[::-1] if turn >= 4 else first.dimensions
+    b_size = second.dimensions
+    a_pixels, b_pixels = a_size[0]*a_size[1], b_size[0]*b_size[1]
+    if (score < 95 or min(*a_size, *b_size) < 128
+            or min(a_pixels, b_pixels) > .72*max(a_pixels, b_pixels)
+            or max(a_pixels, b_pixels) > 16_000_000
+            or first.animated or second.animated):
+        return None, ''
+    if abs(a_size[0]*b_size[1]-a_size[1]*b_size[0]) > .005*max(a_size[0]*b_size[1], a_size[1]*b_size[0]):
+        return None, ''
+    smaller, larger = (first, second) if a_pixels < b_pixels else (second, first)
+    if (edit_clue(smaller)[0] > edit_clue(larger)[0]
+            or (larger.camera and larger.exif_time and not (smaller.camera and smaller.exif_time))
+            or not first.current() or not second.current()
+            or not budget.reserve(a_pixels + b_pixels)):
+        return None, ''
+    transforms = (None, Image.Transpose.FLIP_LEFT_RIGHT, Image.Transpose.ROTATE_180,
+                  Image.Transpose.FLIP_TOP_BOTTOM, Image.Transpose.TRANSPOSE,
+                  Image.Transpose.ROTATE_270, Image.Transpose.TRANSVERSE,
+                  Image.Transpose.ROTATE_90)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            with Image.open(first.path) as aa, Image.open(second.path) as bb:
+                # Do not transform alpha or high-bit-depth data into a misleading match.
+                if any(im.mode not in {'RGB', 'L'} or getattr(im, 'is_animated', False)
+                       or im.width*im.height > 16_000_000 for im in (aa, bb)):
+                    return None, ''
+                a = ImageOps.exif_transpose(aa).convert('RGB')
+                b = ImageOps.exif_transpose(bb).convert('RGB')
+                if transforms[turn] is not None:
+                    a = a.transpose(transforms[turn])
+                if a.size != a_size or b.size != b_size:
+                    return None, ''
+                small, large = (a, b) if smaller is first else (b, a)
+                lw, lh = large.size
+                sw, sh = small.size
+                # Compare reconstruction in the large image's native coordinate
+                # system. Resizing via box retains exact sampling phase and avoids
+                # materialising four large interpolations.
+                side = min(160, lw//5, lh//5)
+                if side < 48:
+                    return None, ''
+                kernels = (Image.Resampling.NEAREST, Image.Resampling.BILINEAR,
+                           Image.Resampling.BICUBIC, Image.Resampling.LANCZOS)
+                tile_errors = [[] for _ in kernels]
+                working = [True]*len(kernels)
+                lossy = aa.format in {'JPEG', 'WEBP'} or bb.format in {'JPEG', 'WEBP'}
+                mean_limit, tail_limit = (1.8, 6.0) if lossy else (.55, 2.0)
+                informative = 0
+                for fy in (.16, .39, .62, .84):
+                    for fx in (.13, .38, .63, .87):
+                        control.check()
+                        x = max(0, min(lw-side, round(lw*fx-side/2)))
+                        y = max(0, min(lh-side, round(lh*fy-side/2)))
+                        observed = np.asarray(large.crop((x, y, x+side, y+side)), dtype=np.float32)
+                        luma = observed @ np.array([.299, .587, .114], dtype=np.float32)
+                        gradient = np.concatenate((np.abs(np.diff(luma, axis=0)).ravel(),
+                                                   np.abs(np.diff(luma, axis=1)).ravel()))
+                        # Smooth images or tiles don't provide compelling evidence.
+                        useful = np.mean(gradient) >= 2.5 and np.quantile(gradient, .90) >= 7
+                        informative += int(useful)
+                        box = (x*sw/lw, y*sh/lh, (x+side)*sw/lw, (y+side)*sh/lh)
+                        for index, (errors, kernel) in enumerate(zip(tile_errors, kernels)):
+                            if not working[index]:
+                                continue
+                            reconstruction = np.asarray(small.resize((side, side), kernel, box=box),
+                                                        dtype=np.float32)
+                            error = np.abs(observed-reconstruction)
+                            mean = float(error.mean())
+                            tail = float(np.quantile(error, .95)) if useful else 0.
+                            if mean > 2*mean_limit or (useful and tail > tail_limit):
+                                working[index] = False
+                            else:
+                                errors.append((mean, tail, useful))
+                        if not any(working):
+                            return None, ''
+                if informative < 5 or not first.current() or not second.current():
+                    return None, ''
+                # Compression allows a little residual; reject coherent lost texture
+                # or scene changes instead of interpreting them as enlargement.
+                for active, errors in zip(working, tile_errors):
+                    if not active:
+                        continue
+                    selected = [(mean, tail) for mean, tail, useful in errors if useful]
+                    if (np.mean([v[0] for v in selected]) <= mean_limit
+                            and max(mean for mean, _, _ in errors) <= 2*mean_limit
+                            and max(tail for _, tail in selected) <= tail_limit):
+                        return smaller, 'Larger copy closely reconstructs from this smaller image; compare originals'
+    except Cancelled:
+        raise
+    except (OSError, ValueError, TypeError, OverflowError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+        pass
     return None, ''

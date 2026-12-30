@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, fields, MISSING
 from pathlib import Path
 import sqlite3
 
-from .domain import Record, ScanResult, DuplicateGroup, Settings, Source, Control, image_version, IMAGE_EXTS, KEEPER_VERSION
+from .domain import within, Record, ScanResult, DuplicateGroup, Settings, Source, Control, image_version, IMAGE_EXTS, KEEPER_VERSION
 from .classifier import version_for
 from .ignored import IgnoreRules
 from .metadata import capture_time
@@ -160,7 +160,36 @@ class Cache:
         for name in ['item_type', 'layout_digest']:
             if name not in operation_columns:
                 self.db.execute(f"ALTER TABLE operations ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+        # Recover actual previously indexed roots once, including scans older than the last result.
+        # Never read private photo bytes to discover folders.
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE name='library_roots'").fetchone():
+            with self.db:
+                self.db.execute("CREATE TABLE library_roots (path TEXT PRIMARY KEY)")
+                self.db.execute("INSERT OR IGNORE INTO library_roots SELECT json_extract("+FILE_METADATA+", '$.root') "+FILE_JOIN+
+                                "WHERE json_valid("+FILE_METADATA+") AND typeof(json_extract("+FILE_METADATA+", '$.root'))='text'")
         self.db.commit()
+
+    def archive_roots(self):
+        return [r[0] for r in self.db.execute('SELECT path FROM library_roots ORDER BY path') if r[0]]
+
+    def saved_samples(self, records, control):
+        # Fetch only a sample key and its complete stat identity; don't decode JSON
+        # into Python records or load visual blobs for 40k non-matching originals.
+        lookup={r.path:r for r in records}
+        keys=list(lookup)
+        for start in range(0,len(keys),400):
+            control.check()
+            batch=keys[start:start+400]; q=','.join('?' for _ in batch)
+            sql=('SELECT f.path,f.size,f.mtime,f.ctime,f.dev,f.inode,CASE WHEN json_valid('+FILE_METADATA+
+                 ") THEN json_extract("+FILE_METADATA+",'$.sample') END "+FILE_JOIN+'WHERE f.path IN ('+q+')')
+            for path,sz,mt,ct,dev,ino,sample in self.db.execute(sql,batch):
+                if (isinstance(sample,str) and len(sample)==64 and all(c in '0123456789abcdef' for c in sample)
+                        and lookup[path].signature==tuple(map(read_integer,(sz,mt,ct,dev,ino)))):
+                    yield lookup[path],sample
+
+    def remember_roots(self, roots):
+        with self.db:
+            self.db.executemany('INSERT OR IGNORE INTO library_roots VALUES(?)', [(str(p),) for p in roots])
 
     def get(self, record: Record, previous=None, *, load_visuals=True) -> bool:
         visual_columns = ',blocks,rotations,detail' if load_visuals else ''
@@ -315,7 +344,7 @@ class Cache:
                         'exact': g.exact, 'keeper_reason': g.keeper_reason,
                         'keeper_review': g.keeper_review, 'crop_review': g.crop_review,
                         'recovered_colour': g.recovered_colour} for g in result.groups],
-            'warnings': result.warnings, 'elapsed': result.elapsed, 'cached': result.cached,
+            'diagnostics': result.diagnostics, 'warnings': result.warnings, 'elapsed': result.elapsed, 'cached': result.cached,
             'cancelled': result.cancelled, 'settings': asdict(result.settings), 'sources': [asdict(s) for s in result.sources],
         }
         self.db.execute('INSERT OR REPLACE INTO sessions VALUES(1,?)', (json.dumps(payload, ensure_ascii=False),))
@@ -341,9 +370,12 @@ class Cache:
             if not valid_group(item) or item['method'] not in {'Similar photos', 'Exact contents'}:
                 return None
             ids = item['members']
-            if len(ids) < 2 or any(i in used or i not in indexed for i in ids):
+            if len(ids) < 2 or any(i not in indexed or (i in used and
+                    not (settings.intake and indexed[i].is_ref)) for i in ids):
                 return None
             members = [indexed[i] for i in ids]
+            if settings.intake and (not members[0].is_ref or all(r.is_ref for r in members)):
+                return None
             scores = {int(k): v for k, v in item['scores'].items()}
             if scores.keys() != set(ids) or any(v is None or v < settings.threshold for v in scores.values()):
                 return None
@@ -399,6 +431,8 @@ class Cache:
         stale_categories = 0
         settings = Settings.from_saved(data['settings'])
         category_stamp = version_for(settings.careful)
+        from .basic_types import BASIC, OLD_BASIC
+        valid_stamps = {category_stamp, BASIC, *OLD_BASIC}
         for index, id_ in enumerate(data['records']):
             if index % 128 == 0:
                 if control:
@@ -423,6 +457,8 @@ class Cache:
                 damaged_entries += 1
                 continue
             record.id = id_
+            if settings.intake:
+                record.is_ref=any(s.get('protected') and within(record.path,s['path']) for s in data['sources'])
             if id_ in group_ids:
                 blocks, record.rotations, detail = visuals.pop(id_, (None, None, None))
                 if valid_visual(original_metadata, blocks, detail):
@@ -435,7 +471,7 @@ class Cache:
                 if saved_state and not same_state(record, saved_state):
                     changed.add(id_)
             if (record.suffix in IMAGE_EXTS and not record.override
-                    and record.category in {'Documents', 'Receipts', 'Chats'} and record.class_version != category_stamp):
+                    and record.category in {'Documents', 'Receipts', 'Chats'} and record.class_version not in valid_stamps):
                 record.category_evidence = {'unconfirmed_text': record.category}
                 record.category = 'Needs review'
                 record.reason = 'Rescan to check this photo type with the updated text and layout checks'
@@ -492,6 +528,7 @@ class Cache:
                 groups.append(DuplicateGroup(members, scores, g['method'], g['exact'], reason, needs_review,
                                              crop_review, g.get('recovered_colour', False)))
         result = ScanResult(records, groups, data['warnings'], data['elapsed'], data['cached'], data['cancelled'], settings, [Source(**s) for s in data['sources']])
+        result.diagnostics = data.get('diagnostics', {}) if isinstance(data.get('diagnostics'), dict) else {}
         keeper_version = data.get('keeper_version')
         result.keeper_version = keeper_version if isinstance(keeper_version, str) else ''
         if damaged_entries:
@@ -521,8 +558,21 @@ class Cache:
         return set(self.db.execute('SELECT a,b FROM ignored'))
 
     def ignore_rules(self):
-        groups = (json.loads(row[0]) for row in self.db.execute('SELECT paths FROM ignored_groups'))
-        return IgnoreRules(self.ignored_pairs(), groups)
+        # Do not silently discard a damaged ignore rule. That could resurrect a
+        # match the user already rejected and make it selectable for removal.
+        groups = []
+        try:
+            for (raw,) in self.db.execute('SELECT paths FROM ignored_groups'):
+                paths = json.loads(raw)
+                if not isinstance(paths, list) or any(not isinstance(p, str) or not p for p in paths):
+                    raise ValueError('Invalid ignored group')
+                groups.append(paths)
+            pairs = self.ignored_pairs()
+            if any(not isinstance(a, str) or not a or not isinstance(b, str) or not b for a,b in pairs):
+                raise ValueError('Invalid ignored pair')
+            return IgnoreRules(pairs, groups)
+        except (TypeError, ValueError) as exc:
+            raise ValueError('Saved ignored matches could not be read. The scan stopped without changing your photos. Restore a valid catalogue backup before running duplicate scans.') from exc
 
     def ignore_group(self, paths):
         self.db.execute('INSERT INTO ignored_groups(paths) VALUES(?)', (json.dumps(sorted(set(paths)), ensure_ascii=False),))

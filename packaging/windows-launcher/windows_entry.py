@@ -41,9 +41,7 @@ def register_window():
             super().__init__(*args, **kwargs)
             sort_mode = self.mode.findData('organise')
             if sort_mode >= 0:
-                if self.mode.currentIndex() == sort_mode:
-                    self.mode.setCurrentIndex(self.mode.findData('picture'))
-                self.mode.removeItem(sort_mode)
+                self.mode.setItemText(sort_mode, 'Sort by photo type')
             self.mode_changed()
             self.orientation_button.setEnabled(auto_orientation_available())
             if not self.orientation_button.isEnabled():
@@ -55,13 +53,15 @@ def register_window():
             super().mode_changed()
             self.classify.setChecked(False)
             self.classify.setEnabled(False)
-            self.classify.setText('Local AI photo sorting (not included)')
+            self.classify.hide()
+            self.basic_types.setEnabled(self.mode.currentData() != 'organise')
+            self.basic_types.setVisible(self.mode.currentData() != 'organise')
             self.classify.setToolTip('This package does not include the AI photo-classification model.')
 
         def settings(self):
             settings = super().settings()
             if settings.mode == 'organise':
-                settings.mode = 'picture'
+                settings.basic_types = True
             settings.classify = False
             settings.ai_device = 'cpu'
             return settings

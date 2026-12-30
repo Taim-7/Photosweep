@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 )
 
 from .cache import Cache
+from . import diagnostics
+from .intake import ensure_separate
 from .classifier import version_for
 from .domain import APP_NAME, CATEGORIES, IMAGE_EXTS, MODES, Record, Source, Settings, ScanResult, Control, Cancelled, human_size, data_dir, norm, within
 from . import __version__
@@ -426,10 +428,11 @@ class PhotoModel(QAbstractListModel):
 
 
 class PhotoDelegate(QStyledItemDelegate):
-    def __init__(self, model, toggle=None):
+    def __init__(self, model, toggle=None, category_selection=False):
         super().__init__()
         self.model = model
         self.toggle = toggle
+        self.category_selection = category_selection
 
     def sizeHint(self, option, index):
         return self.model.tile_size
@@ -439,7 +442,8 @@ class PhotoDelegate(QStyledItemDelegate):
         painter.save()
         painter.setClipRect(option.rect)
         rect = option.rect.adjusted(5, 5, -5, -5)
-        selected = record.path in self.model.marked
+        selected = (bool(option.state & QStyle.StateFlag.State_Selected) if self.category_selection
+                    else record.path in self.model.marked)
         focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
         painter.setBrush(QColor('#e8f5f0' if selected else '#ffffff'))
         painter.setPen(QPen(QColor('#295eac' if focused else '#168577' if selected else '#dce4ee'), 2 if focused else 1))
@@ -456,7 +460,7 @@ class PhotoDelegate(QStyledItemDelegate):
         painter.setFont(QFont('Segoe UI', 8))
         painter.setPen(QColor('#64748a'))
         painter.drawText(rect.x()+10, rect.bottom()-15, painter.fontMetrics().elidedText(f'{record.kind} · {human_size(record.size)}', Qt.TextElideMode.ElideRight, rect.width()-20))
-        if not record.is_ref:
+        if not record.is_ref and not self.category_selection:
             marked = record.path in self.model.marked
             painter.setBrush(QColor('#147d70' if marked else '#ffffff'))
             painter.setPen(QColor('#147d70' if marked else '#8b9baf'))
@@ -474,6 +478,76 @@ class PhotoDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class CategoryBatchDialog(QDialog):
+    """Independent selection: no removal marks, no Delete shortcut."""
+    def __init__(self, main, records):
+        super().__init__(main)
+        self.setWindowTitle('Change photo types')
+        self.resize(1000, 670)
+        self.setMinimumSize(650, 420)
+        box = QVBoxLayout(self)
+        box.addWidget(label('Choose the photos whose category you want to change. Ctrl or Shift to select several.', 'muted', True))
+        self.model = PhotoModel(set())
+        self.model.records = list(records)
+        self.model.tile_size = QSize(184, 200)
+        self.grid = QListView()
+        self.grid.setModel(self.model)
+        self.grid.setItemDelegate(PhotoDelegate(self.model, category_selection=True))
+        self.grid.setViewMode(QListView.ViewMode.IconMode)
+        self.grid.setResizeMode(QListView.ResizeMode.Adjust)
+        self.grid.setMovement(QListView.Movement.Static)
+        self.grid.setLayoutMode(QListView.LayoutMode.Batched)
+        self.grid.setBatchSize(300)
+        self.grid.setUniformItemSizes(True)
+        self.grid.setGridSize(self.model.tile_size)
+        self.grid.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.grid.setDragEnabled(False)
+        self.grid.setAutoScroll(True)
+        self.grid.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        PIXMAPS.signals().changed.connect(self.thumbnail_ready)
+        box.addWidget(self.grid, 1)
+        controls = QHBoxLayout()
+        self.count = label('0 selected', 'sectionTitle')
+        controls.addWidget(self.count, 1)
+        controls.addWidget(button('Select all shown', self.grid.selectAll))
+        controls.addWidget(button('Clear selection', self.grid.clearSelection))
+        box.addLayout(controls)
+        controls = QHBoxLayout()
+        self.category = QComboBox()
+        self.category.addItem('Choose a category…', None)
+        self.category.addItem('Use automatic category', '')
+        for category in CATEGORIES:
+            self.category.addItem(category, category)
+        controls.addWidget(self.category, 1)
+        self.apply_button = button('Change category', self.accept, True)
+        self.apply_button.setEnabled(False)
+        controls.addWidget(self.apply_button)
+        controls.addWidget(button('Cancel', self.reject))
+        box.addLayout(controls)
+        self.grid.selectionModel().selectionChanged.connect(self.update_count)
+        self.category.currentIndexChanged.connect(self.update_count)
+        self.finished.connect(self.disconnect_thumbnails)
+
+    def thumbnail_ready(self, _):
+        self.grid.viewport().update()
+
+    def disconnect_thumbnails(self, _):
+        try:
+            PIXMAPS.signals().changed.disconnect(self.thumbnail_ready)
+        except (RuntimeError, TypeError):
+            pass
+
+    def selection(self):
+        return [self.model.records[index.row()] for index in self.grid.selectionModel().selectedIndexes()]
+
+    def update_count(self, *_):
+        count = sum(selection.bottom()-selection.top()+1
+                    for selection in self.grid.selectionModel().selection())
+        self.count.setText(f'{count:,} selected')
+        self.apply_button.setEnabled(count > 0 and self.category.currentData() is not None)
+
+
 class GalleryView(SelectionListView):
     resized = Signal()
 
@@ -484,6 +558,7 @@ class GalleryView(SelectionListView):
 
 class ZoomView(QGraphicsView):
     changed = Signal()
+    interacted = Signal()
 
     def __init__(self, path=None, orientation=0, turns=0):
         super().__init__()
@@ -498,6 +573,8 @@ class ZoomView(QGraphicsView):
         self.path = None
         self.fitted = True
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        for scrollbar in (self.horizontalScrollBar(), self.verticalScrollBar()):
+            scrollbar.sliderMoved.connect(lambda _: self.interacted.emit())
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setBackgroundBrush(QColor('#e4eaf2'))
         if path:
@@ -612,7 +689,42 @@ class ZoomView(QGraphicsView):
         delta = event.angleDelta().y()
         if delta:
             self.zoom_steps(delta/120)
+            self.interacted.emit()
         event.accept()
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            self.interacted.emit()
+
+    def linked_state(self):
+        if self.item is None or self.item_is_preview:
+            return None
+        rect = self.item.boundingRect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return None
+        viewport = self.viewport().rect()
+        fit_scale = min(max(1, viewport.width()-4)/rect.width(), max(1, viewport.height()-4)/rect.height())
+        center = self.mapToScene(viewport.center())
+        x = max(0., min(1., (center.x()-rect.x())/rect.width()))
+        y = max(0., min(1., (center.y()-rect.y())/rect.height()))
+        return x, y, self.transform().m11()/fit_scale
+
+    def set_linked_state(self, state):
+        if state is None or self.item is None or self.item_is_preview:
+            return
+        rect = self.item.boundingRect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        viewport = self.viewport().rect()
+        fit_scale = min(max(1, viewport.width()-4)/rect.width(), max(1, viewport.height()-4)/rect.height())
+        x, y, magnification = state
+        low, high = self.zoom_bounds
+        scale = max(low, min(high, fit_scale*magnification))
+        self.fitted = magnification <= 1.001
+        self.setTransform(QTransform.fromScale(scale, scale))
+        self.centerOn(rect.x()+x*rect.width(), rect.y()+y*rect.height())
+        self.changed.emit()
 
     def zoom_steps(self, steps):
         factor = 1.2 ** max(-12, min(12, steps))
@@ -660,6 +772,7 @@ class MainWindow(QMainWindow):
         self.result = None
         self.browser = None
         self.worker = None
+        self.run_state="idle"; self.action_counts=Counter(); self.stage_counts={}; self.problem_code=""
         self._task_active = False
         self.marked = set()
         self._exact_marks = frozenset()
@@ -669,6 +782,7 @@ class MainWindow(QMainWindow):
         self._loading_preferences = False
         self._photo_order_cache = {}
         self._category_counts = Counter()
+        self._category_undo = []
         self._shown_duplicate_paths = set()
         self._photo_rows = {}
         self._records_by_path = {}
@@ -900,6 +1014,16 @@ class MainWindow(QMainWindow):
         top.addWidget(self.add_button)
         top.addWidget(self.remove_button)
         source_box.addLayout(top)
+        self.intake_button=button('Compare a new folder…',self.start_intake)
+        self.intake_button.setToolTip('Find photos from one folder that already exist in your saved library. Library originals are protected.')
+        compare_row=QHBoxLayout()
+        compare_row.addWidget(self.intake_button,1)
+        self.library_button=button('Library folders…',self.manage_library)
+        compare_row.addWidget(self.library_button)
+        source_box.addLayout(compare_row)
+        self.promote_button=button('Remember this folder for future comparisons',self.promote_incoming)
+        self.promote_button.hide()
+        source_box.addWidget(self.promote_button)
         source_box.addWidget(label('Drop folders here. Tick Protect for originals you want to keep.', 'muted', True))
         self.source_table = QTableWidget(0, 2)
         self.source_table.setHorizontalHeaderLabels(['FOLDER', 'PROTECT'])
@@ -948,6 +1072,13 @@ class MainWindow(QMainWindow):
         self.photos_only.setChecked(True)
         for control in [self.scaled, self.rotated, self.careful, self.classify, self.photos_only]:
             option_box.addWidget(control)
+        self.basic_types=QCheckBox('Suggest photo types without a model')
+        self.basic_types.setToolTip('Uses camera and screenshot clues or a matching copy you labelled. Uncertain files stay in Needs review.')
+        option_box.addWidget(self.basic_types)
+        self.text_types=QCheckBox('Read text for better sorting (slower)')
+        self.text_types.setToolTip('Checks only uncertain, text-like images on this computer. Improves document, receipt and screenshot suggestions. Leave off for quick sorting.')
+        option_box.addWidget(self.text_types)
+        self.text_types.toggled.connect(lambda _: self.save_preferences())
         option_box.addWidget(button('More options…', self.advanced))
         self.extra = Settings()
         self.careful.toggled.connect(lambda _: self.save_preferences())
@@ -1210,6 +1341,13 @@ class MainWindow(QMainWindow):
         correction.addWidget(self.correct_category, 1)
         correction.addWidget(button('Save', self.save_category))
         details.addLayout(correction)
+        category_actions = QHBoxLayout()
+        category_actions.addWidget(button('Change multiple…', self.change_multiple_categories), 1)
+        self.category_undo_button = button('Undo', self.undo_category_change)
+        self.category_undo_button.setToolTip('Undo the last category change during this session')
+        self.category_undo_button.setEnabled(False)
+        category_actions.addWidget(self.category_undo_button)
+        details.addLayout(category_actions)
         details.addWidget(button('Open original', self.open_photo))
         info_box.addWidget(self.photo_details)
         self.photo_mark_button = button('Mark this photo', self.toggle_photo_mark)
@@ -1253,6 +1391,8 @@ class MainWindow(QMainWindow):
         layout = self.page('ACTIVITY', 'Activity', 'Scan results, read errors and the history of your file actions.')
         row = QHBoxLayout()
         row.addWidget(button('Undo last quarantine', self.undo))
+        self.copy_report_button=button('Copy diagnostics',self.copy_diagnostics)
+        row.addWidget(self.copy_report_button)
         row.addWidget(button('Export scan CSV', self.export))
         row.addWidget(button('Reset ignored groups', self.reset_ignored))
         row.addWidget(button('Open app data folder', lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.directory)))))
@@ -1263,6 +1403,58 @@ class MainWindow(QMainWindow):
         self.activity.setMaximumBlockCount(5000)
         self.activity.setToolTip('Shows up to 5,000 recent lines. Open the app data folder for the complete activity.log.')
         layout.addWidget(self.activity, 1)
+
+    def copy_diagnostics(self):
+        QApplication.clipboard().setText(diagnostics.report(self.result,self.models,self.action_counts,self.run_state,self.stage_counts,self.problem_code))
+        self.progress_detail.setText('Diagnostics copied. Paste them into your support conversation.')
+
+    def manage_library(self):
+        if self.busy(): return
+        with closing(Cache(self.directory)) as cache: roots=cache.archive_roots()
+        dialog=QDialog(self);dialog.setWindowTitle('Saved library folders');dialog.resize(620,360)
+        layout=QVBoxLayout(dialog)
+        layout.addWidget(label('These folders are protected during a new-folder comparison. Forgetting a folder does not delete its photos.', 'muted',True))
+        listing=QListWidget();listing.addItems(roots);listing.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        layout.addWidget(listing)
+        line=QHBoxLayout();forget=button('Forget selected folders',lambda:None);forget.setEnabled(False)
+        listing.itemSelectionChanged.connect(lambda:forget.setEnabled(bool(listing.selectedItems())))
+        def forget_selected():
+            items=listing.selectedItems()
+            with closing(Cache(self.directory)) as cache,cache.db:
+                cache.db.executemany('DELETE FROM library_roots WHERE path=?',[(i.text(),) for i in items])
+            for item in items: listing.takeItem(listing.row(item))
+        forget.clicked.connect(forget_selected)
+        line.addWidget(forget);line.addStretch();line.addWidget(button('Done',dialog.accept));layout.addLayout(line)
+        dialog.exec()
+
+    def start_intake(self,checked=False,path=None):
+        if self.busy(): return
+        with closing(Cache(self.directory)) as cache: roots=cache.archive_roots()
+        if not roots:
+            QMessageBox.information(self,'Scan your library first','Scan the folders you want to keep first. Then choose Compare a new folder.')
+            return
+        path=path or QFileDialog.getExistingDirectory(self,'Compare a new folder against your saved library')
+        if not path: return
+        try: ensure_separate(path,roots)
+        except ValueError as e:
+            QMessageBox.information(self,'Choose a separate folder',str(e));return
+        if not self.clear_marks(): return
+        settings=self.settings()
+        settings.mode='exact' if settings.mode=='exact' else 'picture'
+        settings.intake=True
+        sources=[*(Source(root,True) for root in roots),Source(str(Path(path).absolute()),False)]
+        order=self.photo_sort.currentIndex()
+        self.action_counts['compare']+=1; self.run_state='running'; self.stage_counts={}; self.problem_code=''
+        self.log('Comparing a new folder with the saved library. Only files from the new folder can be selected for removal.')
+        self.launch(lambda c,p:self.scan_for_view(sources,settings,order,c,p),self.scan_finished)
+
+    def promote_incoming(self):
+        if self.busy() or not self.result or not self.result.settings.intake or self.result.cancelled: return
+        roots=[x.path for x in self.result.sources if not x.protected]
+        with closing(Cache(self.directory)) as cache: cache.remember_roots(roots)
+        self.action_counts['add_to_library']+=1
+        self.promote_button.hide()
+        self.progress_detail.setText('This folder will be protected in future comparisons.')
 
     def build_help(self):
         layout = self.page('HELP', 'Help & guidance', 'Search the offline guide for selection, similarity, rotation and restoring files.')
@@ -1371,6 +1563,7 @@ class MainWindow(QMainWindow):
                 for row in range(self.source_table.rowCount()) if self.source_table.item(row, 0) and self.source_table.item(row, 1)]
 
     def effective_sources(self):
+        if self.result and self.result.settings.intake: return list(self.result.sources)
         merged = {norm(s.path): Source(s.path, s.protected) for s in self.result.sources} if self.result else {}
         for source in self.sources():
             existing = merged.get(norm(source.path))
@@ -1400,6 +1593,7 @@ class MainWindow(QMainWindow):
 
     def settings(self):
         settings = Settings(**asdict(self.extra))
+        settings.intake=False; settings.basic_types=self.basic_types.isChecked(); settings.text_types=self.text_types.isChecked()
         settings.mode = self.mode.currentData()
         settings.threshold = self.threshold.value()
         settings.scaled, settings.rotated = self.scaled.isChecked(), self.rotated.isChecked()
@@ -1409,6 +1603,9 @@ class MainWindow(QMainWindow):
 
     def mode_changed(self):
         mode = self.mode.currentData()
+        from .deep_text import available as text_available
+        self.text_types.setVisible(mode=='organise')
+        self.text_types.setEnabled(mode=='organise' and text_available(self.models))
         self.threshold.setEnabled(mode not in {'exact', 'exif', 'organise'})
         self.scaled.setEnabled(mode in {'picture', 'exif'})
         self.rotated.setEnabled(mode == 'picture')
@@ -1523,6 +1720,8 @@ class MainWindow(QMainWindow):
             self.scaled.setChecked(self.extra.scaled)
             self.rotated.setChecked(self.extra.rotated)
             self.auto_align.setChecked(payload.get('align_previews', True) is not False)
+            self.basic_types.setChecked(self.extra.basic_types)
+            self.text_types.setChecked(self.extra.text_types)
             self.careful.setChecked(self.extra.careful)
             self.classify.setChecked(self.extra.classify)
             self.photos_only.setChecked(self.extra.photos_only)
@@ -1550,6 +1749,7 @@ class MainWindow(QMainWindow):
         self.save_preferences()
         if not self.clear_marks():
             return
+        self.action_counts['scan']+=1; self.run_state='running'; self.stage_counts={}; self.problem_code=''
         self.log(f'Started {MODES[settings.mode]} scan of {len(sources)} folder(s).')
         sort_order = self.photo_sort.currentIndex()
         self.launch(lambda c, p: self.scan_for_view(sources, settings, sort_order, c, p), self.scan_finished)
@@ -1577,6 +1777,7 @@ class MainWindow(QMainWindow):
 
     def scan_finished(self, outcome):
         result, display = outcome
+        self.run_state='cancelled' if result.cancelled else 'partial' if result.warnings else 'complete'
         if result.cancelled and not result.records:
             self.progress_title.setText('Scan stopped')
             self.log('Scan stopped. Start another scan to reuse completed analysis.')
@@ -1602,6 +1803,7 @@ class MainWindow(QMainWindow):
         self._progress_started = time.monotonic()
         self._progress_first = 0
         self.worker.start()
+        self.intake_button.setEnabled(False)
         self.start_button.setEnabled(False)
         self.shutdown_box.setEnabled(False)
         self.add_button.setEnabled(False)
@@ -1619,6 +1821,7 @@ class MainWindow(QMainWindow):
 
     def work_finished(self):
         self._task_active = False
+        self.intake_button.setEnabled(True)
         self.start_button.setEnabled(True)
         self.shutdown_box.setEnabled(power.supported())
         self.add_button.setEnabled(True)
@@ -1683,6 +1886,8 @@ class MainWindow(QMainWindow):
         self.progress_bar.hide()
 
     def progress(self, phase, current, total, name):
+        safe_stage=phase.split(" · ")[0]
+        if safe_stage in diagnostics.STAGES: self.stage_counts[safe_stage]=[int(current),int(total)]
         if self.busy() and (self.worker.control.cancelled.is_set() or not self.worker.control.running.is_set()):
             return
         now = time.monotonic()
@@ -1695,6 +1900,9 @@ class MainWindow(QMainWindow):
         self.progress_title.setText(phase if not total else f'{phase}  ·  {current:,} / {total:,}')
         elapsed = now - self._progress_started
         rate = f'{(current-self._progress_first)/elapsed:.1f}/s · ' if elapsed >= 2 and current > self._progress_first else ''
+        if phase=='Reading text in uncertain images' and elapsed>=3 and current>self._progress_first and total>current:
+            eta=(total-current)*elapsed/(current-self._progress_first)
+            rate += f'About {max(1,round(eta/60))} min remaining · '
         self.progress_detail.setText(rate + name[-160:])
         self.progress_detail.setToolTip(name)
         if total:
@@ -1707,21 +1915,26 @@ class MainWindow(QMainWindow):
         if not self.busy():
             return
         if self.worker.control.running.is_set():
+            self.action_counts["pause"]+=1
             self.worker.control.running.clear()
             self.pause_button.setText('Resume')
             self.progress_title.setText('Paused · cached work is kept')
         else:
+            self.action_counts["resume"]+=1
             self.worker.control.running.set()
             self.last_phase = ''
             self.pause_button.setText('Pause')
 
     def stop(self):
+        self.action_counts["stop"]+=1
         if self.busy():
             self.cancel_shutdown()
             self.worker.control.cancel()
         self.progress_title.setText('Stopping…')
 
     def failed(self, message):
+        self.run_state="failed"; self.action_counts["failure"]+=1
+        self.problem_code=next((kind for pattern,kind in [('no saved library','library_offline'),('permission','access_denied'),('space','storage'),('unavailable','unavailable'),('already using','busy'),('stopped during','worker_exited')] if pattern in message.lower()),'task_stopped')
         self.clear_shutdown()
         self.log(message)
         self.progress_title.setText('The task stopped. See Activity for details.')
@@ -1730,11 +1943,18 @@ class MainWindow(QMainWindow):
 
     def accept_result(self, result, restored=False, keep_marks=False, display=None):
         view_start = time.perf_counter()
+        self._category_undo = []
+        self.category_undo_button.setEnabled(False)
         PIXMAPS.invalidate_pending()
         previous_marks = self.marked.copy() if keep_marks else set()
         if not keep_marks:
             self._exact_marks = frozenset()
         self.result = result
+        if restored: self.run_state='restored'
+        self.promote_button.hide()
+        if result.settings.intake and not result.cancelled:
+            with closing(Cache(self.directory)) as cache: known=set(map(norm,cache.archive_roots()))
+            self.promote_button.setVisible(any(not x.protected and norm(x.path) not in known for x in result.sources))
         data = display if display is not None else prepare_view(result, self.photo_sort.currentIndex())
         self._records_by_path, self._duplicate_paths, self._duplicate_space = data.by_path, data.copies, data.space
         self._photo_order_cache = {data.sort_order: data.gallery}
@@ -1756,6 +1976,10 @@ class MainWindow(QMainWindow):
         warning_count = len(result.warnings)
         warnings = f' · {warning_count:,} {"warning" if warning_count == 1 else "warnings"}' if warning_count else ''
         self.progress_detail.setText(f'{len(result.records):,} files · {len(result.groups):,} groups · {result.cached:,} cached · {result.elapsed:.1f}s{warnings}. Rescan after moving or changing files.')
+        if result.settings.intake:
+            self.progress_title.setText(('Partial comparison' if result.warnings or result.cancelled else 'Folder compared')+' · library protected')
+            exact=sum(g.exact for g in result.groups)
+            self.progress_detail.setText(f'{exact:,} exact groups · {len(result.groups)-exact:,} similar groups. Only copies from the new folder can be removed.'+(' Some files or folders could not be checked; see Activity.' if result.warnings else ''))
         if restored and result.restore_issues:
             self.progress_title.setText('Saved scan restored · rescan to refresh results')
             self.log_many(result.restore_issues)
@@ -2081,7 +2305,7 @@ class MainWindow(QMainWindow):
         text = self.photo_search.text().casefold()
         sort_order = self.photo_sort.currentIndex()
         if sort_order not in self._photo_order_cache:
-            self._photo_order_cache[sort_order] = sorted((r for r in records if not r.is_folder), key=photo_key(sort_order))
+            self._photo_order_cache[sort_order] = sorted((r for r in records if not r.is_folder and not (self.result.settings.intake and r.is_ref)), key=photo_key(sort_order))
         visible = [r for r in self._photo_order_cache[sort_order] if (not category or r.kind == category) and (not text or text in r.path.casefold())]
         self._photo_rows = {r.path: i for i, r in enumerate(visible)}
         self.photo_model.beginResetModel()
@@ -2101,7 +2325,7 @@ class MainWindow(QMainWindow):
 
     def refresh_categories(self, counts=None):
         self._category_counts = (counts if counts is not None else
-                                 Counter(r.kind for r in self.result.records if not r.is_folder) if self.result else Counter())
+                                 Counter(r.kind for r in self.result.records if not r.is_folder and not (self.result.settings.intake and r.is_ref)) if self.result else Counter())
         for index in range(1, self.category.count()):
             category = self.category.itemData(index)
             self.category.setItemText(index, f'{category} ({self._category_counts[category]:,})')
@@ -2158,39 +2382,121 @@ class MainWindow(QMainWindow):
             return
         self.set_category(record, self.correct_category.currentData())
 
-    def set_category(self, record, value):
-        if self.busy() or value not in ('', *CATEGORIES) or value == record.override:
+    def change_multiple_categories(self):
+        if self.busy() or not self.photo_model.records:
             return
-        if not record.current():
-            QMessageBox.information(self, 'File changed', 'Rescan to update this photo’s category.')
-            return
-        fields = ('override', 'category', 'reason', 'class_version', 'category_evidence')
-        previous = {name: getattr(record, name) for name in fields}
-        record.override = value
-        if not value and not record.error and record.class_version != version_for(self.result.settings.careful):
-            record.category = 'Needs review'
-            record.reason = 'Automatic category enabled. Rescan to classify this photo.'
-            # Keep the old scoring stamp so compatible image-model output
-            # can be reused, but it will not look like a current result.
+        dialog = CategoryBatchDialog(self, self.photo_model.records)
         try:
-            with closing(Cache(self.directory)) as cache:
-                try:
-                    cache.update_metadata(record, fields)
-                    cache.commit()
-                except (OSError, ValueError, sqlite3.Error):
-                    cache.db.rollback()
-                    raise
-        except (OSError, ValueError, sqlite3.Error) as exc:
-            for name, previous_value in previous.items():
-                setattr(record, name, previous_value)
-            self.log(f'Category change could not be saved: {exc}')
-            QMessageBox.warning(self, 'Could not save photo type', 'Nothing changed. See Activity for the reason.')
+            if dialog.exec() == QDialog.DialogCode.Accepted and dialog.category.currentData() is not None:
+                self.set_categories(dialog.selection(), dialog.category.currentData(), batch=True)
+        finally:
+            dialog.deleteLater()
+
+    def set_category(self, record, value):
+        if record is not None:
+            self.set_categories([record], value)
+
+    def undo_category_change(self):
+        if self.busy() or not self._category_undo:
             return
-        self.refresh_categories()
-        self.filter_photos()
-        if not value and record.class_version != version_for(self.result.settings.careful):
-            self.progress_title.setText('Automatic category enabled · rescan to classify this photo')
-        self.resultsChanged.emit()
+        snapshots = self._category_undo
+        if any(self._records_by_path.get(record.path) is not record
+               or any(getattr(record, field) != value for field, value in after.items())
+               for record, _, after in snapshots):
+            QMessageBox.warning(self, 'Cannot undo category changes', 'Some results changed. Reopen the category selection instead.')
+            self._category_undo = []
+            self.category_undo_button.setEnabled(False)
+            return
+        self.set_categories([record for record, _, _ in snapshots], '', batch=True,
+                            restore={record: before for record, before, _ in snapshots})
+
+    def set_categories(self, records, value, batch=False, restore=None):
+        if self.busy() or value not in ('', *CATEGORIES):
+            return False
+        active = self._records_by_path
+        records = list(dict.fromkeys(records))
+        if any(active.get(r.path) is not r or r.is_folder for r in records):
+            QMessageBox.warning(self, 'Scan changed', 'Reopen the category selection to use the current results.')
+            return False
+        changes = [r for r in records if restore is not None or value != r.override]
+        if not changes:
+            return False
+        fields = ('override', 'category', 'reason', 'class_version', 'category_evidence')
+        stamp = version_for(self.result.settings.careful)
+
+        def write(control, progress):
+            # All updates run in a single transaction, against complete copies
+            # of the records. The gallery only changes after commit.
+            replacements = {}
+            try:
+                with closing(Cache(self.directory)) as cache:
+                    try:
+                        cache.db.execute('BEGIN IMMEDIATE')
+                        for i, record in enumerate(changes):
+                            control.check()
+                            if i % 128 == 0:
+                                progress('Changing photo types', i, len(changes), record.name)
+                            if not record.current():
+                                raise ValueError('A file changed since scanning; rescan before changing categories')
+                            proposed = replace(record, **restore[record]) if restore is not None else replace(record, override=value)
+                            if restore is None and not value and not record.error and record.class_version != stamp:
+                                proposed.category = 'Needs review'
+                                proposed.reason = 'Automatic category enabled. Rescan to classify this photo.'
+                                proposed.class_version = ''
+                                proposed.category_evidence = {}
+                            cache.update_metadata(proposed, fields)
+                            replacements[record] = proposed
+                        control.check()
+                        cache.commit()
+                    except Exception:
+                        cache.db.rollback()
+                        raise
+            except Cancelled:
+                return {'cancelled': True}
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                return {'error': str(exc)}
+            progress('Changing photo types', len(changes), len(changes), '')
+            return {'replacements': replacements}
+
+        def done(outcome):
+            if outcome.get('cancelled'):
+                self.progress_title.setText('Category change cancelled')
+                return False
+            if outcome.get('error'):
+                self.log(f'Category change could not be saved: {outcome["error"]}')
+                self.progress_title.setText('Category change not saved')
+                if not self._close_after_stop:
+                    QMessageBox.warning(self, 'Could not save photo types', 'Nothing changed. See Activity for the reason.')
+                return False
+            previous = []
+            for record, proposed in outcome['replacements'].items():
+                before = {name: getattr(record, name) for name in fields}
+                after = {name: getattr(proposed, name) for name in fields}
+                previous.append((record, before, after))
+                for name, item in after.items():
+                    setattr(record, name, item)
+            self.action_counts["category" if restore is None else "undo_category"]+=len(previous)
+            self._category_undo = previous if restore is None else []
+            self.category_undo_button.setEnabled(bool(self._category_undo))
+            if batch:
+                # Clear removal marks only for the corrected photos, so a photo
+                # moving to another category cannot be deleted inadvertently.
+                self.marked.difference_update(r.path for r in records)
+                action = 'Restored previous category' if restore is not None else 'Changed category'
+                self.log(f'{action} for {len(changes):,} photos. Source images were left unchanged.')
+                self.progress_title.setText(f'{action} for {len(changes):,} photos')
+            self.refresh_categories()
+            self.filter_groups()
+            self.filter_photos()
+            if restore is None and not value and any(r.class_version != stamp for r in changes):
+                self.progress_title.setText('Automatic category enabled · rescan to classify this photo')
+            self.resultsChanged.emit()
+            return True
+
+        if batch:
+            self.launch(write, done)
+            return True
+        return done(write(Control(), lambda *_: None))
 
     def open_photo(self):
         record = self.selected_photo()
@@ -2435,6 +2741,7 @@ class MainWindow(QMainWindow):
 
     def action_done(self, outcome):
         removed = set(outcome['successes'])
+        self.action_counts[outcome['action']]+=len(removed)
         messages = [f"{outcome['action'].capitalize()}: {len(removed)} succeeded; {len(outcome['failures'])} failed.",
                     *outcome['failures'], *outcome.get('warnings', [])]
         cancelled = outcome.get('cancelled', False)
@@ -2561,8 +2868,32 @@ class MainWindow(QMainWindow):
             event.accept()
 
 
+def set_shell_identity():
+    """Keep PhotoSweep's taskbar identity separate from the Python host."""
+    if os.name != 'nt':
+        return
+    try:
+        import ctypes
+        setter = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        setter.argtypes = [ctypes.c_wchar_p]
+        setter.restype = ctypes.c_long
+        setter('Taim7.PhotoSweep.Desktop')
+    except (OSError, AttributeError):
+        # A shell that cannot set an ID must not prevent PhotoSweep opening.
+        pass
+
+
+def set_brand_icon(application):
+    icon = QIcon(str(Path(__file__).resolve().parent.parent / 'app.ico'))
+    if not icon.isNull():
+        application.setWindowIcon(icon)
+    return icon
+
+
 def main():
+    set_shell_identity()
     application = QApplication(sys.argv)
+    icon = set_brand_icon(application)
     application.setApplicationName(APP_NAME)
     application.setOrganizationName(APP_NAME)
     lock = QLockFile(str(data_dir()/'app.lock'))
@@ -2571,9 +2902,8 @@ def main():
         QMessageBox.information(None, APP_NAME, 'PhotoSweep is already open. Check your taskbar for its window.')
         return 0
     window = MainWindow(restore_async=True)
-    icon = Path(__file__).resolve().parent.parent/'app.ico'
-    if icon.is_file():
-        window.setWindowIcon(QIcon(str(icon)))
+    if not icon.isNull():
+        window.setWindowIcon(icon)
     screen = application.primaryScreen()
     if screen:
         available = screen.availableGeometry()

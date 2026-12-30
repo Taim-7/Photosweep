@@ -127,7 +127,7 @@ func TestInstallFromSpacedDirectory(t *testing.T) {
 	if e != nil || !ready(p, id) {
 		t.Fatal(e)
 	}
-	if installs != 3 || fetches != 2*len(a) {
+	if installs != 5 || fetches != 2*len(a) {
 		t.Fatal(installs, fetches)
 	}
 	offline := func(string, asset) error { t.Fatal("network on relaunch"); return nil }
@@ -145,5 +145,31 @@ func TestInstallFromSpacedDirectory(t *testing.T) {
 	}
 	if b, e := os.ReadFile(q); e != nil || string(b) != "preserved" {
 		t.Fatal("old folder overwritten")
+	}
+}
+
+func TestOptionalTextPreparationFailureDoesNotDamageBase(t *testing.T) {
+	root := t.TempDir()
+	rt := filepath.Join(root, "runtime")
+	_ = os.MkdirAll(rt, 0700)
+	base := filepath.Join(rt, "base-file")
+	_ = os.WriteFile(base, []byte("preserved"), 0600)
+	failed := func(dir, exe string, args ...string) error {
+		call := strings.Join(args, " ")
+		if !strings.Contains(call, "--no-index") || !strings.Contains(call, "--require-hashes") ||
+			!strings.Contains(call, "ocr-packages") || !strings.Contains(call, "ocr-wheels") {
+			t.Fatal("optional install not isolated and pinned")
+		}
+		_ = os.MkdirAll(filepath.Join(rt, "ocr-packages"), 0700)
+		return errors.New("optional native runtime not usable")
+	}
+	if prepareOCR(root, rt, "python.exe", "pip", "pip.whl", failed) == nil {
+		t.Fatal("optional error ignored")
+	}
+	if _, e := os.Stat(filepath.Join(rt, "ocr-packages")); !os.IsNotExist(e) {
+		t.Fatal("partial optional package remains")
+	}
+	if b, e := os.ReadFile(base); e != nil || string(b) != "preserved" {
+		t.Fatal("base changed")
 	}
 }

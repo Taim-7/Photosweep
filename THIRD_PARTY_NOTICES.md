@@ -13,7 +13,7 @@ copyright Hardcoded Software and contributors. Its source and
 code also retains its [own licence](app/vendor/dupeguru/hscommon/LICENSE).
 PhotoSweep is not an official dupeGuru release.
 
-### Optional dependencies and assets not included
+### Runtime dependencies and model files
 
 - CPython, PySide6/Qt and Shiboken6, Microsoft DirectML, ONNX Runtime, NumPy,
   SciPy, Pillow, pillow-heif, Send2Trash, Mutagen and their dependency/runtime
@@ -32,6 +32,8 @@ PhotoSweep is not an official dupeGuru release.
   [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (Apache-2.0).
   The [original provenance files](docs/model-provenance/) record model URLs and hashes.
 
-No runtime or trained model files are part of this source snapshot. The
-mentions above describe components used by the full portable edition; they
-do not relicense them or imply endorsement.
+The source and Windows launcher include the PaddleOCR detector, Arabic and English
+readers, their character table and their [licence and provenance](app/models/).
+The launcher also includes the pinned [CPU runtime wheels for this reader](packaging/windows-launcher/ocr-wheels/).
+The main Python and Qt runtime is fetched separately on first use. The general
+vision classifier and automatic orientation model are not included.
